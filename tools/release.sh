@@ -101,7 +101,13 @@ echo "== 5/6 提交源码仓 =="
 if [ "$DRY" = "1" ]; then
   echo "+ (源码仓) git add -A && git commit -m \"$MSG\" && git push origin main"
 else
-  if [ -n "$DIRTY_S" ] || ! git -C "$SRC" diff --cached --quiet; then
+  # ★ 这里必须重新取当前工作区状态，不能用第 71 行的 $DIRTY_S：
+  #   那个快照是在体检之前取的，而体检要求工作区干净，所以它恒为空。
+  #   更关键的是 build-apk.sh 会往 tracked 文件（apk-archive/<ver>/SHA256SUMS）追加行，
+  #   那个改动只在打包之后才出现 —— 用旧快照会让这一步永远跳过，
+  #   结果 apk-archive 的校验值一直没被提交（R49 全项目审查 P0 发现）。
+  DIRTY_NOW=$(git -C "$SRC" status --porcelain | tr -d '\r')
+  if [ -n "$DIRTY_NOW" ]; then
     git -C "$SRC" add -A && git -C "$SRC" -c core.autocrlf=false commit -m "$MSG" && git -C "$SRC" push origin main
     echo "   源码仓已推送"
   else

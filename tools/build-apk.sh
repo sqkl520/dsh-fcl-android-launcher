@@ -114,8 +114,14 @@ fi
 # 拿不到基准时（首次出包 / 没有旧包）**跳过并明说**，不静默放行也不挡死链 ——
 # 与上面 aapt2 缺失的处理口径一致。
 APKSIGNER=""
-for c in "${ANDROID_HOME:-}/build-tools/"*/apksigner "${SDK}/build-tools/"*/apksigner.bat "${SDK}/build-tools/"*/apksigner; do
-  [ -x "$c" ] && { APKSIGNER="$c"; break; }
+for c in "${ANDROID_HOME:-}/build-tools/"*/apksigner "${SDK}/build-tools/"*/apksigner.bat "${SDK}/build-tools/"*/apksigner.exe "${SDK}/build-tools/"*/apksigner; do
+  # ★ 不能只用 [ -x ]：Windows 下 apksigner.bat 的权限位是 0644，-x 恒为假，
+  #   这道“签名一致性”守卫就从来没生效过（R49 全项目审查 P0 发现）。
+  #   .bat/.exe 只判断存在；无扩展名的按原来的 +x 判断。
+  case "$c" in
+    *.bat|*.exe) [ -f "$c" ] && { APKSIGNER="$c"; break; } ;;
+    *)           [ -x "$c" ] && { APKSIGNER="$c"; break; } ;;
+  esac
 done
 if [ -n "$APKSIGNER" ]; then
   _fp_of() { "$APKSIGNER" verify --print-certs "$1" 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d '\r'; }
