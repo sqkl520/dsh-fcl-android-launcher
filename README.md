@@ -7,7 +7,7 @@
 **在未 root 的安卓手机上运行 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）**
 基于 [Fold Craft Launcher](https://github.com/FCL-Team/FoldCraftLauncher) 改造的 dsh 启动器
 
-![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-fix22-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Android%20arm64-blue?style=flat-square)
 ![No Root](https://img.shields.io/badge/root-not%20required-success?style=flat-square)
 ![Tests](https://img.shields.io/badge/unit%20tests-1096%20passing-brightgreen?style=flat-square)
@@ -99,7 +99,7 @@ Android App (本仓库)
 | 测试 | 自制 MiniRunner（1096 条单测）+ 运行时脚本自检（40 条） |
 
 技术选型细节见 [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md)，
-无 root 的原理见上方「W^X 绕过」。
+无 root 的原理见下方折叠块「W^X 绕过」。
 
 <details>
 <summary><b>关键设计：W^X 绕过（PROOT_LOADER）—— 为什么不用降 targetSdk</b></summary>
@@ -118,6 +118,15 @@ Android 10+ 对 `targetSdk ≥ 29` 的 App 启用 **W^X**：禁止 `execve` 应�
 ## 📌 当前进度
 
 > 最后更新：2026-11-27（fix22）。版本号唯一真源：`gradle.properties` 的 `dshVersion` / `dshVersionCode`。
+
+**质量基线**：编译 BUILD SUCCESSFUL · 单元测试 **1096/1096** · 脚本自检 40/40
+（每轮修复都跑全量；关键修复均钉成断言）
+
+**已完成**：从能跑通到可用，22 个修复轮次全部发布；当前公开发布 `0.1.6-SNAPSHOT-fix22`（code 132）。
+**下一步**：`1.0.0` —— 能正常启动 / 下载 / 管理 dsh，待 0.1.6 转正。
+
+<details>
+<summary><b>逐轮修复记录（fix01 ~ fix22，点开看）</b></summary>
 
 | 模块 | 状态 |
 |---|---|
@@ -139,10 +148,8 @@ Android 10+ 对 `targetSdk ≥ 29` 的 App 启用 **W^X**：禁止 `execve` 应�
 | 修复轮次 **fix20**（R33~R44：日志脱敏加严、pid/overlay/删除事务原子化） | ✅ 已发布（code 130） |
 | 修复轮次 **fix21**（R45：门禁框正文在高字号下不再被裁掉，且能滚动） | ✅ 已发布（code 131） |
 | 修复轮次 **fix22**（R45：`launcher.patch.yml` 不再整份覆盖，保留你配的 provider） | ✅ 已发布（code 132，当前最新） |
-| `1.0.0`（能正常启动 / 下载 / 管理 dsh） | ⬜ 待 0.1.6 转正 |
 
-**质量基线**：编译 BUILD SUCCESSFUL · 单元测试 **1096/1096** · 脚本自检 40/40
-（每轮修复都跑全量；关键修复均钉成断言）
+</details>
 
 > 版本号唯一真源仍是 `gradle.properties` 的 `dshVersion` / `dshVersionCode`；
 > **对外可下载的包以 Releases 页为准**，本表只记轮次进度，不承诺"哪个 fixN 已公开发布"。
