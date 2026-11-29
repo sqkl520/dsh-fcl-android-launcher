@@ -52,11 +52,11 @@ data class ThemeData(
 
     /** 与主色对比的自动文字色（黑/白） */
     val autoTint: Int
-        get() = if (ColorUtils.calculateLuminance(getColor()) >= 0.5) Color.BLACK else Color.WHITE
+        get() = if (ColorUtils.calculateLuminance(getColor()) >= CONTRAST_PIVOT) Color.BLACK else Color.WHITE
 
     /** 半透明自动文字色（提示文字用） */
     val autoHintTint: Int
-        get() = if (ColorUtils.calculateLuminance(getColor()) >= 0.5) 0x99000000.toInt() else 0x99FFFFFF.toInt()
+        get() = if (ColorUtils.calculateLuminance(getColor()) >= CONTRAST_PIVOT) 0x99000000.toInt() else 0x99FFFFFF.toInt()
 
     /** 按当前亮暗模式取主要主题色（亮色用 [color]，暗色用 [colorDark]） */
     fun getColor(): Int {
@@ -90,6 +90,15 @@ data class ThemeData(
     }
 
     companion object {
+        /**
+         * 黑/白文字的对比度交叉点（WCAG 相对亮度）。
+         *
+         * 解 1.05/(L+0.05) = (L+0.05)/0.05 得 L = 0.1791：低于它白字更好，高于它黑字更好。
+         * 曾经用的是 0.5 —— 那会让 L 落在 0.179~0.5 的颜色全选白字，而这一段恰恰是
+         * 白字对比度最差的一半（默认主色 #7797CF 的 L=0.3056，白字仅 2.95:1，远低于 4.5:1）。
+         */
+        private const val CONTRAST_PIVOT = 0.1791
+
         /** 从 DataStore 加载主题（背景缺失时回退内置默认图；首次迁移旧 SharedPreferences 配置） */
         @JvmStatic
         fun getTheme(context: Context): ThemeData {
