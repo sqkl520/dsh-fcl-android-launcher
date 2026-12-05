@@ -421,10 +421,16 @@ object DshLogBus {
      * ★ R49 / B-2：**记一次落盘失败**的唯一入口（[lastFileWriteError] + [logFileWriteFailure]
      * 一起置位，两者永远说同一件事）。
      *
-     * 为什么收敛成一个函数：本文件有三条失败路径（[appendToFile] 的批写失败、
-     * [rotateIfTooBig] 的轮转读失败、[attachFile] 的启动截断失败）。改前只有两条会置
-     * [lastFileWriteError]，第三条（B-1）根本是裸 `runCatching` —— 同一个概念三套口径。
-     * 现在三条都走这里，新增失败路径也只需要记一次。
+     * 为什么收敛成一个函数：本文件有四条失败路径，说的是三件事 ——
+     * 1. 批写失败：[appendToFile] 经 [handleFileWriteFailure] 报的 `log file write failed:`；
+     * 2. 轮转失败：[rotateIfTooBig] 的**读全文**与**写回尾部**两条出口，同为
+     *    `log file rotate failed:`（「这一次轮转没做成」的两种死法，见那边的注释）；
+     * 3. 启动截断失败：[attachFile] 的 `log file truncate failed:`。
+     *
+     * 历史：启动截断（B-1）原先是裸 `runCatching`，轮转的**写回**出口原先只有
+     * `return runCatching { f.writeBytes(tail) }.isSuccess` —— 失败时既不置字段也不置流，
+     * 是四条里唯一的静默出口（而"磁盘满导致尾写失败"恰恰是最常发生的那一类）。
+     * 现在四条都走这里，新增失败路径也只需要记一次。
      */
     private fun noteFileWriteError(path: String, description: String) {
         synchronized(fileIoLock) {
@@ -1744,6 +1750,11 @@ object DshLogBus {
      *
      * 而"日志文件超限 + 轮转读失败"恰恰是最需要横幅的场景（磁盘快满）。
      * 所以把"轮转失败"与"append 失败"分开报：append 成功 ≠ 本轮完全成功。
+     *
+     * ★ 失败出口有两条 —— **读全文** 与 **写回尾部** —— 两条都必须经 [noteFileWriteError]
+     *   记同一个 `log file rotate failed:` 前缀。它们是"这次轮转没做成"的两条出口，
+     *   不是两件事：只记读那条时，"磁盘满导致尾写失败"这一整类（最真实的那一类）
+     *   仍然是静默的，横幅不会出现。
      */
     private fun rotateIfTooBig(f: File): Boolean {
         if (f.length() <= FILE_MAX_BYTES) return true
@@ -1769,8 +1780,30 @@ object DshLogBus {
             if (newline >= 0 && newline + 1 < tail.size) {
                 tail = tail.copyOfRange(newline + 1, tail.size)
             }
-            // 写回失败也算轮转失败（磁盘满时最可能在这里失败）。
-            return runCatching { f.writeBytes(tail) }.isSuccess
+            // ★ 写回失败也算轮转失败，而且必须与上面的**读失败**走同一个记录入口 ——
+            //   这两条出口说的是同一件事：「这一次轮转没做成」。只记读失败那条会留下一个
+            //   谁都不处理的空洞：调用方 [appendToFile] 看到 `!rotated` 只置 rotatedButFailed，
+            //   于是它既不走"置失败"分支（那会重复计数，见那边的注释），也进不了
+            //   "写成功就清"分支 ⇒ lastFileWriteError **既没被置也没被清**，
+            //   [logFileWriteFailure] 那条 UI 订阅的流全程是 null，横幅不出现。
+            //   而"磁盘满"恰恰是**尾写最先失败**的场景（读 1 MiB 通常还读得出来，
+            //   写到只剩几十 KB 的分区才会 ENOSPC）—— 缺口正好落在"日志正在丢、
+            //   最需要告诉用户"的那一刻，这也是 R49/B-2 开那条横幅流的目的。
+            //   错误串与读失败逐字对齐（`log file rotate failed: <path> (<Class>: <msg>)`）：
+            //   排障的人关心的是"哪个文件、什么异常"，不该需要先猜失败发生在读还是写。
+            //   （锁：noteFileWriteError 自己也 synchronize(fileIoLock)，此处已持有，
+            //   JVM 监视器可重入 —— 与读失败分支同形，不会自锁。）
+            return runCatching {
+                f.writeBytes(tail)
+                true
+            }.getOrElse { e ->
+                noteFileWriteError(
+                    f.absolutePath,
+                    "log file rotate failed: ${f.absolutePath} " +
+                        "(${e.javaClass.simpleName}${e.message?.let { ": $it" } ?: ""})"
+                )
+                false
+            }
         }
     }
 

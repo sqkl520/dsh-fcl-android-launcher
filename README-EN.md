@@ -7,10 +7,10 @@
 **Run [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) on an unrooted Android phone.**
 A dsh launcher built on top of [Fold Craft Launcher](https://github.com/FCL-Team/FoldCraftLauncher).
 
-![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-fix22-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Android%20arm64-blue?style=flat-square)
 ![No Root](https://img.shields.io/badge/root-not%20required-success?style=flat-square)
-![Tests](https://img.shields.io/badge/unit%20tests-1060%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/unit%20tests-1251-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square)
 
 **No root** · **No PC** · **No cost** — install one APK and dsh runs on your phone.
@@ -98,7 +98,7 @@ The UI follows FCL's visual style and GUI framework (`fcllibrary` + `ThemeEngine
 | Distribution | **Debian 12 bookworm arm64** (about 148 MB after slimming, with Node 22) |
 | Runtime | **Node.js 22** + npm, used to install dsh and its dependencies |
 | UI | Android **WebView** loading `http://127.0.0.1:<port>/` |
-| Tests | Home-grown MiniRunner (1060 unit tests) + runtime script self-check (33 checks) |
+| Tests | Home-grown MiniRunner (1251 unit tests) + runtime script self-check (40 checks) |
 
 For technology choices see [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT-EN.md);
 for the rootless mechanism, see "W^X bypass" below.
@@ -124,6 +124,16 @@ allows executing), so **there is no need to drop targetSdk to 28**. See
 > Last updated: 2026-11-27 (fix22). The single source of truth for version numbers is `dshVersion` /
 > `dshVersionCode` in `gradle.properties`.
 
+**Quality baseline**: build BUILD SUCCESSFUL · unit tests **1250/1251** (1 skipped by platform) ·
+script self-check 40/40
+(full suite runs every round; every key fix is pinned by assertions)
+
+**Done**: 22 fix rounds, all released; currently public build is `0.1.6-SNAPSHOT-fix22` (code 132).
+**Next**: `1.0.0` — can reliably start / download / manage dsh, pending promotion from 0.1.6.
+
+<details>
+<summary><b>Round-by-round history (fix01 ~ fix22, click to expand)</b></summary>
+
 | Area | Status |
 |---|---|
 | FCL conversion: all Minecraft code and resources removed | ✅ Done (about −226k lines) |
@@ -148,10 +158,8 @@ allows executing), so **there is no need to drop targetSdk to 28**. See
 | Fix round **fix20** (R33–R44: stricter log redaction, atomic pid/overlay/delete transactions, orphan cleanup no longer fails silently) | ✅ Released (code 130) |
 | Fix round **fix21** (R45: gate dialog body no longer clipped at large font sizes, and it scrolls) | ✅ Released (code 131) |
 | Fix round **fix22** (R45: `launcher.patch.yml` is no longer overwritten wholesale, so your configured providers survive) | ✅ Released (code 132, current) |
-| `1.0.0` (can reliably start / download / manage dsh) | ⬜ Pending promotion from 0.1.6 |
 
-**Quality baseline**: build BUILD SUCCESSFUL · unit tests **1060/1060** · script self-check 33/33
-(full suite runs every round; every key fix is pinned by assertions)
+</details>
 
 > The single source of truth for version numbers remains `dshVersion` / `dshVersionCode` in
 > `gradle.properties`; **the downloadable builds are whatever the Releases page lists**. This table

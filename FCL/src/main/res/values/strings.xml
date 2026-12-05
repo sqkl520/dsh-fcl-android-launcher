@@ -367,6 +367,16 @@ Version %1$s</string>
     <string name="dsh_bootstrap_verify_failed_prefix">Self-check failed: %1$s</string>
     <string name="dsh_bootstrap_verify_ok">Everything looks good: proot and the rootfs are working</string>
     <string name="dsh_bootstrap_verify_proot_failed">proot exited with code %1$d: %2$s</string>
+    <!-- 探针脚本不存在：scripts 目录不完整（脚本没解压出来 / 解压只走了一半）。**必须**是一条失败，
+         不能静默现写探针（那样"探针缺失"这一支恒真，见 DshBootstrap.verifySync 的注释）。
+         动作指引必须指向**应用内**能恢复的那条路，且要与代码实际能力对得上：
+         - 「重试」（dsh_action_retry）走 DshBootstrap.install，R50 起它的 scripts 重解压判据
+           包含 probe.sh ⇒ 探针缺失时点它就会重解 scripts（rootfs 不需要更新时不会动 rootfs）；
+         - 「重新开始」（dsh_setup_restart）是更重的那条（删 version + forceExtract，会重解 rootfs），
+           留作重试仍失败时的二线手段。
+         不能写"重新安装 APK"：代价高，且不保证命中 filesDir 里那份残缺的 scripts。
+         %1$s = 期望的探针绝对路径 -->
+    <string name="dsh_bootstrap_verify_probe_missing">The self-check script is missing (%1$s), so the runtime scripts on this device are incomplete. Re-extract them from the runtime setup page: tap \"Retry\" to re-extract the scripts; if that still fails, tap \"Restart\". Reinstalling the app is not needed, and your instances and API keys are not affected.</string>
     <string name="dsh_bootstrap_rootfs_layout_bad">The rootfs looks wrong: no bin/sh or usr/bin/env found. Check that the archive does not have an extra top-level directory.</string>
     <string name="dsh_preflight_no_proot">The proot executable is missing (expected libproot.so in jniLibs or assets/dsh/proot/libproot.so)</string>
     <string name="dsh_preflight_proot_not_executable">proot does not have execute permission. On Android 10+ the assets approach usually cannot exec it because of W^X, so ship it in jniLibs instead.</string>

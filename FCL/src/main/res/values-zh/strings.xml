@@ -349,6 +349,16 @@
     <string name="dsh_bootstrap_verify_failed_prefix">自检未通过：%1$s</string>
     <string name="dsh_bootstrap_verify_ok">proot + rootfs 正常</string>
     <string name="dsh_bootstrap_verify_proot_failed">proot 执行失败（退出码 %1$d）：%2$s</string>
+    <!-- 探针脚本不存在：scripts 目录不完整（脚本没解压出来 / 解压只走了一半）。**必须**判失败，
+         不能现写假探针（那样"探针缺失"这一支恒真，见 DshBootstrap.verifySync 的注释）。
+         动作指引必须指向**应用内**能恢复的那条路，且要与代码实际能力对得上：
+         - 「重试」（dsh_action_retry）走 DshBootstrap.install，R50 起它的 scripts 重解压判据
+           包含 probe.sh ⇒ 探针缺失时点它就会重解脚本（rootfs 不需要更新时不会动 rootfs）；
+         - 「重新开始」（dsh_setup_restart）是更重的那条（删 version + forceExtract，会重解 rootfs），
+           留作重试仍失败时的二线手段。
+         不能写"重新安装 APK"：代价高，且不保证命中 filesDir 里那份残缺的 scripts。
+         %1$s = 期望的探针绝对路径 -->
+    <string name="dsh_bootstrap_verify_probe_missing">自检脚本缺失（%1$s），本机运行时脚本不完整。请打开准备运行环境页重新解压：先点「重试」重新解压脚本，仍失败再点「重新开始」。不必重装应用，实例与 API Key 不受影响。</string>
     <string name="dsh_bootstrap_rootfs_layout_bad">rootfs 内容异常：找不到 bin/sh 或 usr/bin/env（请确认打包时没有多套一层目录）</string>
     <string name="dsh_preflight_no_proot">缺少 proot 可执行文件（期望 jniLibs 里的 libproot.so 或 assets/dsh/proot/libproot.so）</string>
     <string name="dsh_preflight_proot_not_executable">proot 二进制没有执行权限（assets 方案在 Android 10+ 常因 W^X 限制无法执行，请改用 jniLibs 打包）</string>
