@@ -17,9 +17,9 @@
 |---|---|
 | `setup-node-dsh.sh` | 装 dsh；打印 `[setup] STAGE=...` 供界面显示进度，装完硬校验 |
 | `start-dsh.sh` | 启动 dsh；打印 `READY url=...` / `FAILED reason=...`；信号转发；支持 `PORT=0` |
-| `probe.sh` | 自检探针，`DshBootstrap.verify` 调用，必须打印 `dsh-probe-ok` |
+| `probe.sh` | 自检探针，`DshBootstrap.verify` 调用：全部检查通过时最后打印 `dsh-probe-ok`（退出码 0）；**文件本身缺失即判自检失败**（不再现写假探针顶上），且它和 `start-dsh.sh` 一样是 `install()` 重解压 scripts 的必需文件 |
 | `launcher-assets.mjs` | **dsh 插件**（不是 shell 脚本）：给 `/assets` 下的前端静态资源补 `cache-control: immutable`，否则外部浏览器每次打开都重下整个前端。由 `start-dsh.sh` 通过 `--patch` 挂上 |
-| `version` | scripts 子项版本（**当前 12**） |
+| `version` | scripts 子项版本（**当前 24**） |
 
 以上 `.sh` 严格 POSIX sh（真机由 proot 里的 `/bin/sh` 执行，`dash` 兼容）；
 `.mjs` 由 rootfs 里的 Node 加载。**行尾必须 LF**（见 `docs/ENVIRONMENT.md` §1.3）。

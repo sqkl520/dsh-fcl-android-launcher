@@ -11,7 +11,7 @@ import java.io.File
 /**
  * 底座缺口的**机器可读**分类（`isReady()` 的判定内核输出）。
  *
- * 为什么要有它（C-17）：`isReady()` 只回答"能不能用"，把 7 条判据压成一个布尔；
+ * 为什么要有它（C-17）：`isReady()` 只回答"能不能用"，把整张判据表压成一个布尔；
  * 而 `missingSummary()` 原来是**另一套** if 链 —— 少了 `isLatest` 与 `scriptsOutdated`
  * 两条判据，顺序也不同。结果是 `isReady()==false` 时报出的原因可能与真正卡住的那条不符。
  * 现在两边都从 [readinessGaps] 取同一份事实、同一套顺序。
@@ -439,20 +439,26 @@ internal fun clearStaleRootfsTmp(
  * 判定内核：按 `isReady()` 的 `&&` 短路顺序收集**全部**不满足项（空表 = 就绪）。
  *
  * 顺序与 [DshBootstrap.isReady] 一一对应：rootfs 版本 → scripts 版本 → scripts 版本
- * （独立通路）→ `start-dsh.sh` 存在 → proot 二进制（存在 + 可执行）→ proot loader → rootfs 布局。
- * 返回整张表而不是第一个缺口：横幅只要第一条，但"到底缺几项"是排障时唯一能对上日志的东西。
+ * （独立通路）→ `start-dsh.sh` / `probe.sh` 存在 → proot 二进制（存在 + 可执行）→ proot loader
+ * → rootfs 布局。返回整张表而不是第一个缺口：横幅只要第一条，但"到底缺几项"是排障时唯一能对上
+ * 日志的东西。
  *
- * 两处刻意的归并：
+ * 三处刻意的归并：
  * - `!scriptsCurrent` 与 `scriptsStale` 都是 [ReadinessGap.SCRIPTS_STALE]：它们是同一件事
  *   （磁盘脚本落后于 APK 内 assets）的两条独立通路（`RuntimeUtils.isLatest` 与
  *   `scriptsOutdated`）。拆成两个 key 会让同一张横幅里出现两句同义的话。
  * - `!rootfsCurrent` 归 [ReadinessGap.OUTDATED]：与 `missingSummary` 原来的兜底句同义
  *   （"底座需要更新"）。
+ * - ★ R50：[startScriptExists] 与 [probeScriptExists] 都归 [ReadinessGap.SCRIPTS_MISSING]：
+ *   两者都是"scripts 目录不完整"的两种形态（缺启动脚本 / 缺自检探针），而用户要做的事完全
+ *   相同 —— 让准备页把脚本重新解出来（「重试」已能自愈，见 [DshBootstrap.install] 的判据）。
+ *   为此新增一条枚举值只会让同一张横幅里出现两句同义的话，且要配三份新文案。
  *
  * 为什么入参是布尔而不是 `File`：这些判据里有两处 JVM 里造不出来 ——
  * `canExecute()` 在 Windows 上恒 true、`RuntimeUtils.isLatest` 要 assets。把"怎么取事实"
  * 留给调用方（[DshBootstrap] 内部 + 单测），这里只做布尔组合，才能被 D 组用例逐条钉死。
  */
+@JvmOverloads
 fun readinessGaps(
     rootfsCurrent: Boolean,
     scriptsCurrent: Boolean,
@@ -461,11 +467,18 @@ fun readinessGaps(
     prootBinPresent: Boolean,
     prootBinExecutable: Boolean,
     prootLoaderPresent: Boolean,
-    rootfsUsable: Boolean
+    rootfsUsable: Boolean,
+    // ★ R50：带默认值且放在**末尾**，是为了不破坏既有调用方 —— R25FixTest 用 8 个位置参数、
+    //   R31Fix217Test 用**按 8×boolean 的 JVM 签名反射取方法**（`getMethod`）的方式调本函数，
+    //   `@JvmOverloads` 保留那条 8 参重载（默认探针存在），两者都原样编得过、原样绿。
+    //   默认 true 的口径：老调用方表达的是"除此之外一切正常"，探针这一条由生产侧的新实参负责。
+    probeScriptExists: Boolean = true
 ): List<ReadinessGap> = buildList<ReadinessGap> {
     if (!rootfsCurrent) add(ReadinessGap.OUTDATED)
     if (!scriptsCurrent || scriptsStale) add(ReadinessGap.SCRIPTS_STALE)
-    if (!startScriptExists) add(ReadinessGap.SCRIPTS_MISSING)
+    // 两个必需文件任一缺失都算"scripts 不完整"。用 || 合成一条 if（而不是两条 if）：两者
+    // 映射到同一个枚举值，分两句写只会让 buildList 里出现两次 add 同一个值。
+    if (!startScriptExists || !probeScriptExists) add(ReadinessGap.SCRIPTS_MISSING)
     // "不存在"与"在但不可执行"是两件事：前者是没打包/没解压，后者是打包坏了（W^X/无执行位）。
     // 用 when 而不是两个独立的 if —— 缺文件时 canExecute() 必然也是 false，
     // 两条都报会在横幅上堆出"缺 proot + proot 不可执行"这种自相矛盾的两句。
@@ -505,7 +518,8 @@ fun gapMessageRes(gap: ReadinessGap): Int = when (gap) {
  *   version                 底座版本号（说明用；实际按各子项 version 增量解压）
  *   proot/     version, libproot.so, libproot-loader.so
  *   rootfs/    version, rootfs.tar.xz
- *   scripts/   version, setup-node-dsh.sh, start-dsh.sh
+ *   scripts/   version, setup-node-dsh.sh, start-dsh.sh, probe.sh,
+ *              launcher-assets.mjs, inode-shim.cjs
  * ```
  *
  * ## 本次加固（对应审查发现的问题）
@@ -635,7 +649,7 @@ object DshBootstrap {
      *   宁可多走一次幂等准备，也不误判"已就绪"。
      *
      * ★ fix12 / C-17：判定内核抽到 [readinessGaps]（顶层纯函数），这里只剩
-     *   "收集事实 → 判空"。**行为与抽之前完全等价**：7 条判据同序、异常仍一律降级为 false，
+     *   "收集事实 → 判空"。**行为与抽之前完全等价**：所有判据同序、异常仍一律降级为 false，
      *   见 [collectGaps]。这样做是因为 [missingSummary] 必须与它同序——两套 if 链迟早会漂移。
      */
     fun isReady(): Boolean = runCatching { collectGaps().isEmpty() }.getOrDefault(false)
@@ -661,6 +675,10 @@ object DshBootstrap {
             scriptsCurrent = fact { RuntimeUtils.isLatest(DshPaths.SCRIPTS_DIR, "/assets/$ASSET_ROOT/scripts") },
             scriptsStale = fact { scriptsOutdated(null) },
             startScriptExists = fact { File(DshPaths.SCRIPTS_DIR, "start-dsh.sh").isFile },
+            // ★ R50：探针与启动脚本同权 —— 缺 probe.sh 时自检必红（[verifySync] 缺失即判失败），
+            //   而 [install] 的 scripts 重解压判据已包含它，所以报缺口后走一遍准备页/「重试」即可自愈。
+            //   事实取自与 [install] 同一路径（SCRIPTS_DIR 下的文件名），两处不会漂移。
+            probeScriptExists = fact { File(DshPaths.SCRIPTS_DIR, "probe.sh").isFile },
             // "存在"用同一个 File 对象判；"可用"直接复用 prootBinReady()/prootLoaderReady()——
             // 它们同时是准备页第 1 行的判据（C-16），不在这里另写一份 `isFile && canExecute()`。
             prootBinPresent = fact { prootBin?.isFile == true },
@@ -688,7 +706,7 @@ object DshBootstrap {
      * - 磁盘 version 缺失 / 为空 / 与 assets 不同 → `true`（需要重解压）；
      * - 任一侧读取失败（assets 条目不存在、IO 异常、路径未初始化）→ `false`。
      *   失败时返回 false 而不是 true：这条判据挂在启动链上，误判为 true 会让每个用户每次
-     *   启动都进准备页；而"磁盘真缺文件"另有 `start-dsh.sh` 存在性兜底（[isReady] / [install]）。
+     *   启动都进准备页；而"磁盘真缺文件"另有 `start-dsh.sh` / `probe.sh` 存在性兜底（[isReady] / [install]）。
      *
      * @param context 任意可拿 assets 的 Context；传 null 时退回进程级 Application Context
      *                （assets 不随语言/主题变化，用它读版本是安全的）。
@@ -851,11 +869,23 @@ object DshBootstrap {
             // 文件缺失就无条件补解压（幂等，安全）。
             // ★ BL-214（fix10）：再加 [scriptsOutdated]（确定的 assets 通路）—— 否则 isLatest 恒 true
             //   时，"脚本 9 → 10"在准备页里也会被跳过：isReady() 已判否（进入本页），而这里又判\"无需
-            //   解压\"，两个判据互相矛盾，页面就会停在失败/反复重试。三选其一为真即重解 scripts，
+            //   解压\"，两个判据互相矛盾，页面就会停在失败/反复重试。四条判据由前面的 || 连成
+            //   一条链（isLatest / scriptsOutdated / 两个必需文件存在性），任一为真即重解 scripts，
             //   解压动作本身（RuntimeUtils.install + 加执行位）一行未改。
+            // ★ R50：文件存在性兜底要查**两个**必需文件，缺任何一个 scripts 目录都不完整：
+            //   - 缺 `start-dsh.sh`：实例起不来（ProotCommand.preflight 直接报缺脚本）；
+            //   - 缺 `probe.sh`：[verifySync] 现在缺失即判失败（不再现写假探针），而准备页的
+            //     「重试」走的正是本函数 —— 只查 start-dsh.sh 时，磁盘上"start-dsh.sh 在、
+            //     version 与 assets 一致、只缺 probe.sh"的存量安装会让其余判据全不命中，
+            //     解压被跳过，于是自检永远红、重试永远修不好（当时唯一出路是「重新开始」
+            //     删 version 再 forceExtract）。
+            //     补上这一条后，「重试」自己就能把它解出来（RuntimeUtils.install 是整目录重写，幂等）。
+            //   version 文件在而文件不在，说明那次解压只走了一半（或旧包本就缺这一项）——
+            //   版本号不足以代表"目录完整"，所以判据落在文件上而不是版本上。
             if (!RuntimeUtils.isLatest(DshPaths.SCRIPTS_DIR, "/assets/$ASSET_ROOT/scripts") ||
                 scriptsOutdated(context) ||
-                !File(DshPaths.SCRIPTS_DIR, "start-dsh.sh").isFile
+                !File(DshPaths.SCRIPTS_DIR, "start-dsh.sh").isFile ||
+                !File(DshPaths.SCRIPTS_DIR, "probe.sh").isFile
             ) {
                 emit(Progress.Stage(ui.getString(R.string.dsh_bootstrap_extract_scripts), 0.05))
                 RuntimeUtils.install(
@@ -1025,13 +1055,47 @@ object DshBootstrap {
         // 不带语言的机器可读串，免得把一条**本该永不出现**的兜底也塞进三套翻译里。
         if (!pre.ok) return VerifyReport(false, pre.reason ?: "preflight failed")
 
-        // 自检脚本：随底座一起解压的 scripts 目录里放一个最小探针（不存在则现写）
+        // 自检脚本：随底座一起解压到 scripts 目录的**真探针**（assets/dsh/scripts/probe.sh）。
+        //
+        // ★ 缺失时**必须判失败**，绝不许现写一个假探针顶上 —— 历史实现就是那么写的
+        //   （`writeText("#!/bin/sh\necho dsh-probe-ok\n")` + `setExecutable`），那是个
+        //   **自毁式兜底**：下面判"通过"的条件正是"输出里出现 dsh-probe-ok"，而假探针唯一
+        //   的输出就是这一行。于是"脚本没解压出来"（安装包不完整 / 解压只走了一半）这个
+        //   场景下，**这一支恒真**。口径说小一点：不是"自检整体恒真" —— 探针在、而 node /
+        //   npm / dlopen 那些检查失败时自检照样红（assets/dsh/scripts/probe.sh 只在
+        //   `rc == 0` 时打印 dsh-probe-ok，否则打印 FAIL 行并以非 0 退出）。
+        //
+        //   真探针（FCL/src/main/assets/dsh/scripts/probe.sh）做的是 proot + rootfs 布局 +
+        //   node / bash / child_process / npm / 预装 dsh / 原生模块 dlopen 七项检查；假探针
+        //   一项都不做。现写它等于把"装机后第一次真正执行 proot"这个**唯一**能提前暴露
+        //   rootfs 布局错误的手段废掉，属于本项目反复踩过的"假绿"（自检绿了、功能坏了）。
+        //   宁可让用户看到一条失败、在应用内把脚本重新解出来，也不能假装通过。
+        //
+        //   恢复路径（★ R50）：[install] 的 scripts 重解压判据现在也查本文件，所以准备页的
+        //   「重试」就能自愈（它走 install()，解压是整目录重写）；「重新开始」是更重的那条路
+        //   （删 version + forceExtract），不是唯一出路。
+        //
+        //   文案走资源（三语齐全）而不是机器可读串：这是**用户可操作**的失败（点一下「重新开始」/
+        //   「重试」即可），与上面 preflight 那条"本该永不出现"的兜底不是一类，得说人话。路径一并
+        //   给出，真机截图/日志里才能对上到底缺哪个文件。
+        //
+        //   为什么不干脆删掉了事、让下面的 run() 自己失败：`ProotProcessExecutor.run` 内部确实
+        //   还会再跑一次带 script 的 preflight 并因缺脚本返回 -1（`dsh_preflight_missing_script`），
+        //   但那条路会被包装成"proot 执行失败（退出码 -1）"——把"安装包不完整"说成了"proot 坏了"，
+        //   用户会在错误的方向上折腾。这里先判、并按"缺文件"给话，代价是一次 isFile。
+        //
+        //   判据只查 `isFile`、**不查执行位**（与同文件 `prootBinReady()` 的 `isFile && canExecute()`
+        //   不同）：探针是交给 rootfs 里的 `/bin/sh` 解释执行的
+        //   （见 `ProotCommand.build` 的 `add("/bin/sh"); add(script)`），宿主侧不需要它 executable。
+        //   多查执行位会把一个本来能跑的自检判成失败。
         val probe = File(DshPaths.SCRIPTS_DIR, "probe.sh")
+        if (!probe.isFile) {
+            return VerifyReport(
+                false,
+                ui.getString(R.string.dsh_bootstrap_verify_probe_missing, probe.path)
+            )
+        }
         return try {
-            if (!probe.isFile) {
-                probe.writeText("#!/bin/sh\necho dsh-probe-ok\n")
-                probe.setExecutable(true, false)
-            }
             val lines = java.util.Collections.synchronizedList(mutableListOf<String>())
             val code = ProotProcessExecutor(context).run(
                 script = "${ProotCommand.GUEST_ROOT}/scripts/probe.sh",

@@ -169,14 +169,17 @@ sealed interface StartDecision {
 }
 
 /**
- * ★ R26：`startLocked` 的**决策内核**（纯函数，JVM 可直测）。
+ * ★ R26：启动路径的**决策内核**（纯函数，JVM 可直测）。
  *
  * 输入全部是"已经读好的事实"，不碰文件系统、不碰 `Context`：
  * - `preflightOk` / `preflightReason`：[ProotCommand.preflight] 的结果（文案的最后一层兜底在这里）；
  * - `launchTarget`：[resolveLaunchTarget] 的结果（它本身也是纯函数）；
  * - `canJoinExisting`：[DshRuntime.canJoinExistingRunLocked] 的结果。
  *
- * 判定顺序与 `startLocked` 原 if 链**逐条一致**（顺序本身是契约）：
+ * 调用点：[DshRuntime.beginStart]（R50 拆出锁外准备段之后，`planStart` 是在
+ * `synchronized(this)` 里被调的那一段；[DshRuntime.startLocked] 不再自己判，只做重判闸门）。
+ *
+ * 判定顺序与旧 `startLocked` 的 if 链**逐条一致**（顺序本身是契约）：
  * 1. 预检不过 ⇒ Refuse —— 预检是"环境根本不能用"，任何"复用在跑实例"的判据都排它之后；
  * 2. [LaunchTarget.Degraded] ⇒ Refuse（会跑预装、但不是用户要的版本：不许静默降级）；
  * 3. [LaunchTarget.MissingEntry] ⇒ Refuse（有 package.json = 半棵树，提示重装；没有 = 未安装）；
@@ -703,8 +706,18 @@ object DshRuntime {
      *   进入 [startLocked] 之前先 [stopAndWait]，确保旧实例真正离开 Stopping 才继续。
      * - **阻塞清理移出同步块**：清孤儿（[ProcessUtil.killStale]）与按 pid 收掉上一轮 node
      *   （[terminateNodeProcess]，内部可能 sleep 到秒级）都放在这里（**不持对象监视器**）做，
-     *   不再卡住 `@Synchronized` 的 [startLocked]/[stopIf]/[stop]。真正需要原子的"查状态 → fork →
-     *   落 Starting/pid"仍在 [startLocked] 的监视器里。
+     *   不再卡住 `@Synchronized` 的 [startLocked]/[stopIf]/[stop]。真正需要原子的"落 Starting →
+     *   fork → 落 handle/pid → `++runGen`"仍在 [startLocked] 的监视器里。
+     *
+     * ★ R50 / ANR-01：**整个启动准备**（[ProotCommand.preflight] / `mkdirs` / patch overlay /
+     *   `sessions/` 扫描 / 端口探测 / [nodeHeapMb] 的 ActivityManager 调用）也已移出对象监视器
+     *   （见 [prepareLaunch]）—— 旧实现从 preflight 一路持锁到 fork，把主线程的 `stop()` 挡在锁外
+     *   几百毫秒到几秒（[stop] 有主线程调用点）。
+     *
+     *   ⚠️ 剩下的**不是**"判据 + 落状态 + fork 这一小段"：fork/exec、子进程快照与 pid 解析的
+     *   `/proc` 扫描、pid 文件的一次 `fd.sync()`、四条 `DshLogBus.appendFor` 仍在 [startLocked]
+     *   的监视器里（逐项清单与"为什么不挪"见 [startLocked] 的"锁内到底还剩什么"）。这次改动
+     *   把 ANR 窗口**显著缩小**了，但没有关死 —— 别照"锁内只剩一小段"估算它。
      *
      * 为什么 stopAndWait 放在监视器**之外**：停止协程收尾时自己要 `synchronized(this)`，若在持锁时
      * 阻塞等它，就会死锁。[startMutex] 是协程锁、不占对象监视器，二者不冲突。
@@ -725,7 +738,7 @@ object DshRuntime {
                 // SIGQUIT 的 kill_all_tracees）、rootfs 内 node 变孤儿占着端口，且旧 onExit 迟到
                 // 还会清掉新 run 的句柄（BL-038）。stopAndWait 到位后旧进程已收尾，无需再清理。
                 if (stopAndWait(reason = stopReasonDefault())) {
-                    return@withLock startLocked(context, instance, noSeccomp = false)
+                    return@withLock beginStart(context, instance, noSeccomp = false)
                 }
                 // 超时（★ Round24 N-1：13s 上限，见 stopAndWait 的 KDoc —— 它比 stop() 最坏
                 // 耗时 ≈12s 略高；旧注释写的 8s 与四段常量矛盾，是"停后秒启走兜底分支"的成因）：
@@ -737,9 +750,9 @@ object DshRuntime {
                         "running stale cleanup before starting anyway"
                 )
             } else {
-                // 同实例已在跑（Running/Starting）：交给 startLocked 的"复用"快路径；
+                // 同实例已在跑（Running/Starting）：交给 beginStart 的"复用"快路径；
                 // 绝不能 killStale（那会杀掉活着的它）。
-                return@withLock startLocked(context, instance, noSeccomp = false)
+                return@withLock beginStart(context, instance, noSeccomp = false)
             }
         }
         // K02：别的实例在跑——先停掉并**等它真的退出**（离开 Stopping），再起新 proot。
@@ -776,7 +789,9 @@ object DshRuntime {
             ProcessUtil.killStale(instance.id)
             terminateNodeProcess(instance.id, 0)
         }
-        startLocked(context, instance, noSeccomp = false)
+        // ★ R50 / ANR-01：注意这两个入口现在调的是 [beginStart]（判据锁内 → 准备锁外 → fork 锁内），
+        //   不是旧的"整段持锁" [startLocked]。锁协议与阻塞边界的说明见 [beginStart] 的 KDoc。
+        beginStart(context, instance, noSeccomp = false)
     }
 
     /**
@@ -812,25 +827,127 @@ object DshRuntime {
     }
 
     /**
-     * [start] 的实现体。[noSeccomp] = true 时额外注入 `PROOT_NO_SECCOMP=1`
-     * （部分设备内核对 proot 的 ptrace/seccomp 加速不兼容，导致 rootfs 内的进程一启动就被杀）。
-     * 同一次"用户主动启动"里最多自动兜底一次，见 [seccompFallbackUsed]。
+     * ★ R50 / ANR-01：`startLocked` 在**锁外**那段阻塞准备的产出（见 [prepareLaunch]）。
+     *
+     * 只带两样东西：fork 之后**还要用**的那个端口，以及构造好的 proot 命令行。
+     * 其余中间量（`instancePathInRootfs` / `homeGuest` / `argvEnv`…）都是准备的本地细节，
+     * 出了准备函数就没人再读 —— 故意不塞进来，免得下一个人以为它们能跨两段用。
+     *
+     * 为什么端口必须带出来：它既是 `_running.value` 的初值，也是 [onProcessLine] 的端口门基准
+     * （`expectedPort`），两者都发生在锁内那一段。
      */
-    @Synchronized
-    private fun startLocked(context: Context, instance: DshInstance, noSeccomp: Boolean): StartOutcome {
+    private data class StartPrep(
+        val launchPort: Int,
+        val spec: ProotCommand.Spec,
+    )
+
+    /**
+     * 启动编排：**判据（锁内）→ 阻塞准备（锁外）→ 落状态 + fork（锁内）**。
+     *
+     * [StartOutcome] 的三条出口（Started / NotReady / Failed）语义不变；真正 fork 的那一段仍在
+     * [startLocked]（仍然是 `@Synchronized`，也仍然是"每真正启动一个新进程就 `++runGen`"的唯一处）。
+     *
+     * ## ★ R50 / ANR-01：为什么要把"准备"搬出对象监视器（缺陷本体）
+     *
+     * 旧实现整个启动体是 `@Synchronized` 的：从 [ProotCommand.preflight] 一路到
+     * `ProotRunner.start` 都持有 [DshRuntime] 的对象监视器。而 [stop] / [stopIf] 用的是**同一把**
+     * 监视器，且 `stop()` 有**主线程**调用点（`DshWebViewActivity` 的停止按钮、
+     * `DshRuntimeService.onStartCommand` / `onDestroy`）。启动慢时主线程会卡在这把锁上。
+     *
+     * 当年那把锁里的阻塞项，以及它们**现在**在哪（★ 这张表就是"ANR 窗口还剩多少"的答案）：
+     *
+     * | 阻塞项 | 旧位置 | 现在 |
+     * |---|---|---|
+     * | [ProotCommand.preflight]（含同步 DNS 解析） | 锁内 | **锁外**（[beginStart]，早于 `planStart`） |
+     * | `mkdirs` / 日志轮转 / patch overlay 的 `fsync` | 锁内 | **锁外**（[prepareLaunch]） |
+     * | `sessions/` 树递归（会话锁清理） | 锁内 | **锁外**（[prepareLaunch]） |
+     * | 端口探测（[Probe.isPortOpen]，被占时 300ms） | 锁内 | **锁外**（[prepareLaunch]） |
+     * | [nodeHeapMb] 的 ActivityManager 调用 | 锁内 | **锁外**（[prepareLaunch]） |
+     * | `fork+exec`（`spec.toProcessBuilder().start()`） | 锁内 | **仍在锁内** —— 见 [startLocked] |
+     * | pid 解析的 `/proc` 全表扫描（[ProotRunner.start] 里第三路径） | 锁内 | **仍在锁内** —— 见 [startLocked] |
+     * | pid 文件写入的一次 `fd.sync()` | 锁内 | **仍在锁内** —— 见 [startLocked] |
+     *
+     * 也就是说：这次改动把**毫秒到秒级的那几项**（预检 / 树递归 / 端口探测 / overlay 的 fsync）
+     * 搬走了，但 fork/exec、`/proc` 扫描、pid 文件的 fsync 这类"必须与状态配对"的动作还在里面。
+     * 和旧实现相比是**缩小**，不是**关闭** —— [startLocked] 的"锁内到底还剩什么"逐项解释了
+     * 为什么它们挪不动。
+     *
+     * ## 拆分的边界（哪一段必须留在锁里，依据是什么）
+     *
+     * 状态机的硬不变式只有一条：**"落 `State.Starting` → fork → 落 `handle` → `++runGen`"必须原子**
+     * （这是**四步同处一个临界区**的意思，不是书写顺序 —— 代码里 `++runGen` 排在 fork 之前，
+     * 因为 onLine/onExit 闭包要用它，见 [startLocked]）。
+     * 判据在 [canJoinExistingRunLocked]（状态是本实例的 Starting/Running **且**有**活**句柄）——
+     * 若在 `Starting` 与 `handle` 之间放开锁，第二个入口会看到"Starting 但没有句柄"⇒ 判不可复用
+     * ⇒ 再 fork 一个 proot，两个 300MB 进程抢同一个端口（H1 家族的老现场）。所以那一段整体留在
+     * [startLocked] 里。注意：那个监视器里除了这四步，还夹着几件"一旦挪出去就会破坏它们"的动作
+     * （pid 文件的 fsync、`/proc` 扫描、几条 `appendFor`），清单与理由同样见 [startLocked]。
+     *
+     * fork **之前**的准备不参与状态判定：它们的产出是"事实"（预检结论 / 树是否完整 / 端口是否空闲）
+     * 或"磁盘副作用"（`mkdirs` / 日志轮转 / patch overlay / 会话锁清理），谁在什么时刻做都不会
+     * 写 `_state`。所以全部放到锁外（[prepareLaunch]），**顺序一字未改**。
+     *
+     * ## 代价：判据会过期 ⇒ 落锁后必须**重判**（这是拆分的前提，不是防御性代码）
+     *
+     * 锁外那段里世界会变（认领 / seccomp 兜底重试 / 并发 start 都可能插进来，后者绕开
+     * [startMutex]）。旧实现靠"整段持锁"天然屏蔽了这些，现在由 [startLocked] 入口那道
+     * [canJoinExistingRunLocked] 闸门补回来 —— 见那里的说明，别把它当冗余删掉。
+     *
+     * ## 还剩什么代价（如实记，别当成"没有代价"）
+     *
+     * 1. **"准备期间点停止"会丢一次**：那一刻本实例的 `Starting` 还没落，状态是
+     *    Idle/Failed/Exited（若上一轮停止在 [stopAndWait] 里超时，也可能仍是 Stopping —— 那时
+     *    [stop] 按 BL-036a 直接 no-op，更是什么都不做）。于是 [stop] 走"没有在跑"的分支 ⇒
+     *    本次启动照旧 fork。旧实现里 `stop()` 会被监视器挡到 fork 之后，于是那次"停止"能停掉
+     *    刚起来的进程。差别是"旧的赢、新的丢一次"；窗口 = 准备时长，且用户看到的是
+     *    "实例起来了"（可见、可再点一次停止），不是静默丢状态。
+     *
+     *    但"状态是 Idle/Failed/Exited"的那种 [stop] **不是纯 no-op** —— 它会做三件事，都是
+     *    **既定语义**、在这里只是如实登记，不是要改（Stopping 那支则是真 no-op，只留一行日志）：
+     *    - `adoptWatcher?.cancel(); adoptWatcher = null`：取消认领巡检。这两行在 [stop] 里排在
+     *      `instanceId == null` 判断**之前** —— 只要没被开头那道 Stopping 早退拦下（BL-036a 的
+     *      真 no-op），任何一次 [stop] 都会走到它们。此刻状态属 Idle/Failed/Exited
+     *      （`Starting` 还没落），巡检本来就该失效，取消是对的。
+     *    - 该分支末尾照旧 `_state.value = State.Idle` / `_running.value = null`（复位语义不变）。
+     *      对本次启动无害：[startLocked] 随后会用自己的 `Starting` 覆盖掉，且它的重判读到的
+     *      "Idle" 恰好就是"可以起"的结论。
+     *    - 若 `handle` 上还留着上一轮"停止没成功"的句柄（Round24 N-2 的保留逻辑），
+     *      `instanceId == null` 分支会 `scope.launch { … leftover.terminate(5000) … }`
+     *      真的去终止那个进程。
+     *      危害低：那个句柄按 N-2 的语义本就该被收掉，且协程内用 `handle === leftover`
+     *      引用校验兜住"期间新 run 已换句柄"的情形（换了就一个都不动）。
+     *      唯一要记住的后果：这次"准备期间的停止"**可能真的杀掉一个还活着的旧 proot**，
+     *      而本次启动仍然照常 fork —— 也就是"停了一个别人、没停到这一次"。
+     * 2. **放弃分支上副作用已经发生**（[startLocked] 重判为"别处已经起起来了"时）：`mkdirs` /
+     *    端口探测 / 会话锁清理都是幂等的；唯一的代价是那次 patch overlay 重写会让 dsh-hmr 多做
+     *    一次 recompose。只在"准备期间恰好有别的入口把同一实例起起来"的窄窗口里出现。
+     * 3. **Reuse 出口不再执行四个生命周期复位**（有意的，别当成漏了）：旧实现在 `planStart`
+     *    判定**之前**就做这四个动作（`stopRequestedFor` 按 [shouldClearStopRequested] 清 /
+     *    `adoptWatcher?.cancel()` / `seccompFallbackUsed.remove` / `nodePid = 0`），然后
+     *    `planStart` 仍可能回 Reuse —— 那条路径上四个动作照样生效。现在它们下沉到
+     *    [startLocked] 入口（重判之后），而 Reuse 出口在 [beginStart] 里就
+     *    `return StartOutcome.Started`、**根本不进** [startLocked]，于是复用活实例时这四件事
+     *    整体不做了。
+     *    旧行为为什么是坏的：复用意味着"这个实例本来就在好好跑"，此时 `nodePid = 0` 会打掉
+     *    **正在跑的那个** node pid（[stop] 于是只能退化成读 `dsh-node.pid` 文件），
+     *    `adoptWatcher?.cancel()` 会取消认领巡检（认领来的进程从此没人看着它死没死）——
+     *    正是"复用一个活实例反而把它弄坏"。所以新行为是正确的，**故意的**。
+     *
+     * @param noSeccomp true 时额外注入 `PROOT_NO_SECCOMP=1`（部分设备内核对 proot 的
+     *   ptrace/seccomp 加速不兼容，rootfs 内的进程一启动就被杀）。同一次"用户主动启动"里
+     *   最多自动兜底一次，见 [seccompFallbackUsed]。
+     */
+    private fun beginStart(context: Context, instance: DshInstance, noSeccomp: Boolean): StartOutcome {
+        // 这两行不需要监视器：appContext 是 @Volatile 标量，nameOf 是 ConcurrentHashMap。
+        // （旧实现里它们只是"顺手写在了锁内"，不是任何不变式的一部分。）
         appContext = context.applicationContext
         nameOf[instance.id] = instance.name
-        // ★ Round24 A3（含 E4-N-4 的归属收紧）：只清**本实例**的"主动停止"标记（判据见纯函数
-        //   [shouldClearStopRequested]）。旧实现无条件 `stopRequestedFor = null`："停 A → 立刻起 B"
-        //   时会把 A 的标记偷走，于是 A 的进程随后退出（code=143）被当成"意外退出"上报
-        //   （错误 Toast + 任务区 DONE）。反过来，本实例自己的旧标记必须清掉：不清的话，
-        //   seccomp 重试/停后秒启起来的新 run 若是自己崩掉（而不是被停），onProcessExit 会读到
-        //   一个过期的"主动停止"标记，把崩溃静默成"已停止"（E4 A3 CONFIRMED）。
-        if (shouldClearStopRequested(stopRequestedFor, instance.id)) stopRequestedFor = null
-        adoptWatcher?.cancel()  // 新一轮启动接管：旧的"认领巡检"立即失效
-        if (!noSeccomp) seccompFallbackUsed.remove(instance.id) // 每次用户主动启动都重新给一次兜底机会
-        // 新生命周期：清掉上一次记下的 node pid（那是上一个实例的，留着只会误导停止逻辑）
-        nodePid = 0
+        // ★ R50 / ANR-01：四个"生命周期复位"（清 stopRequestedFor / 取消认领巡检 /
+        //   放回 seccomp 兜底机会 / `nodePid = 0`）已下沉到 [startLocked] 的**入口**——
+        //   它们改的是**全局字段**，只有在"这一轮确实要 fork"时才能动。放在这里（锁外、且早于
+        //   任何判据）会踩一条新的坏路径：若锁外准备期间别的入口把同一实例起起来了，
+        //   [startLocked] 的重判会放弃本次启动 —— 那时 `nodePid = 0` 已经打掉了**对方的** node pid，
+        //   对方的 stop 就只能退化成读 pid 文件。复位必须在"确认要 fork"之后、同一临界区里做。
 
         // 预检失败**不在这里早退**：它的结论要和 launchTarget 一起进 [planStart] 才能保证
         // "判定顺序只有一份"。顺序上它仍是第一条（见 planStart 的文档），这里只取事实。
@@ -878,23 +995,40 @@ object DshRuntime {
         }
         // 预检原因：保持旧实现的兜底链（pre.reason → 本地化 dsh_start_not_ready → planStart 里的
         // "runtime not ready" 字面量）。前两层依赖 Context，只能在这里取。
-        val decision = planStart(
-            preflightOk = pre.ok,
-            preflightReason = pre.reason ?: appContext?.getString(R.string.dsh_start_not_ready),
-            launchTarget = launchTarget,
-            // 同一实例已经在跑：直接复用
-            // ★ Round24 A1a：判据从 runningInstanceId() 换成三元组（见 [canJoinExistingRunLocked]）。
-            //   旧判据只看状态不看进程死没死 —— 正是 H1（seccomp 重试永不 fork）的成因。
-            canJoinExisting = canJoinExistingRunLocked(instance.id),
-            degradedMessage = degradedMessage,
-            // 没有可跑的包。两条文案的区分保留（现场不同、用户该做的事也不同）：
-            // 有 package.json = 装了一半（重装），连 package.json 都没有 = 没装（先装）。
-            missingEntryMessage = context.getString(R.string.dsh_reason_missing_entry),
-            notInstalledMessage = context.getString(R.string.dsh_reason_not_installed),
-            // ★ R2b-A1-1：磁盘一时读不出来。**不能**套用"请重装"——那把一个可恢复的读故障
-            //   （EIO / SELinux / 文件正被替换）变成让用户重下 500MB。文案只说"稍后重试"。
-            unreadableMessage = context.getString(R.string.dsh_reason_disk_unreadable)
-        )
+        //
+        // ★ 三条拒绝文案也在这里先取好（planStart 是纯函数，取不了 Context）。取词走资源表解析，
+        //   一律留在**监视器之外** —— 与本文件其余临界区同一条纪律（监视器里只做状态/句柄的
+        //   配对写，见 `onProcessExit` 的 settle 段与 `stop` 的 `weOwnedTheStop` 段）。
+        val preflightReason = pre.reason ?: appContext?.getString(R.string.dsh_start_not_ready)
+        val missingEntryMessage = context.getString(R.string.dsh_reason_missing_entry)
+        val notInstalledMessage = context.getString(R.string.dsh_reason_not_installed)
+        // ★ R2b-A1-1：磁盘一时读不出来。**不能**套用"请重装"——那把一个可恢复的读故障
+        //   （EIO / SELinux / 文件正被替换）变成让用户重下 500MB。文案只说"稍后重试"。
+        val unreadableMessage = context.getString(R.string.dsh_reason_disk_unreadable)
+        //
+        // ★ R50 / ANR-01：`planStart` 本身是纯函数（没有 IO），但它唯一的"活判据"
+        //   [canJoinExistingRunLocked] 要读 `_state` + `handle`，且可能读 `/proc/<pid>/cmdline`。
+        //   这两样必须与下面的"落 Starting"看到同一个现场 —— 否则判据是在跟一个已经变过的世界
+        //   赛跑（H1 的老现场：读到"没在跑"、fork 之后才发现别人已经起起来了）。
+        //   所以判据仍留在监视器里，**只把准备搬到锁外**。这里拿锁的时间是微秒级：
+        //   一次 `_state` 读 + 一次 `handle` 活判（绝大多数情形被 `runStateAllowsJoin` 短路掉）。
+        val decision = synchronized(this) {
+            planStart(
+                preflightOk = pre.ok,
+                preflightReason = preflightReason,
+                launchTarget = launchTarget,
+                // 同一实例已经在跑：直接复用
+                // ★ Round24 A1a：判据从 runningInstanceId() 换成三元组（见 [canJoinExistingRunLocked]）。
+                //   旧判据只看状态不看进程死没死 —— 正是 H1（seccomp 重试永不 fork）的成因。
+                canJoinExisting = canJoinExistingRunLocked(instance.id),
+                degradedMessage = degradedMessage,
+                // 没有可跑的包。两条文案的区分保留（现场不同、用户该做的事也不同）：
+                // 有 package.json = 装了一半（重装），连 package.json 都没有 = 没装（先装）。
+                missingEntryMessage = missingEntryMessage,
+                notInstalledMessage = notInstalledMessage,
+                unreadableMessage = unreadableMessage
+            )
+        }
         when (decision) {
             is StartDecision.Refuse -> {
                 // 旧实现里 Unreadable 分支有一行取证日志，保留在同一位置（只对这一态打）。
@@ -914,9 +1048,14 @@ object DshRuntime {
             is StartDecision.Reuse -> {
                 // 实例级：讲的是"这个实例自己已经在跑"，属于它本次生命周期的一部分
                 DshLogBus.appendFor(instance.id, "[runtime] ${instance.name} 已在运行，复用现有进程")
+                // ★ R50：这条出口**不进** [startLocked]，所以"四个生命周期复位"（清
+                //   `stopRequestedFor` / 取消认领巡检 / 放回 seccomp 兜底机会 / `nodePid = 0`）
+                //   在"复用活实例"这条路径上**整体不执行** —— 有意为之（旧实现在 `planStart`
+                //   判定**之前**就做这四个动作，复用时会把正在跑的 node pid 清成 0、把认领巡检
+                //   取消掉），理由见本函数的 KDoc"还剩什么代价 3"。
                 return StartOutcome.Started
             }
-            is StartDecision.Proceed -> Unit   // ↓ 紧接着就是 fork（结构约束，见 DESIGN-A §1.4）
+            is StartDecision.Proceed -> Unit   // ↓ 紧接着就是准备（锁外）与 fork（锁内），见下文
         }
         // 实例级：把"这次到底跑哪份包"钉在日志里。启动后从 `ps` 看不出走了哪支，只有这行能与
         // 脚本的 `[start-dsh] dsh src/ver` 两行对上 —— C-07 之所以长期隐形，就是因为没有这行。
@@ -933,6 +1072,68 @@ object DshRuntime {
             instance.id,
             "[runtime] launch target=$targetKind version=${targetVersion ?: "?"}"
         )
+        // ★ R50 / ANR-01：**从这里到 [startLocked] 的调用之间不持有对象监视器。**
+        //   这一段全是阻塞 IO（`mkdirs` / preflight 的 DNS 同步 / 日志轮转 / patch overlay 的
+        //   fsync / 会话锁树的 walkTopDown / 端口探测），也正是旧实现把主线程 `stop()` 挡在
+        //   锁外几百毫秒到几秒的**全部原因**。它们没有一件写 `_state`。
+        //
+        //   注意：预检（[ProotCommand.preflight]）与 [resolveLaunchTarget] 在上面、也已经在锁外
+        //   （它们早于 `planStart`，而 `planStart` 只短暂持锁读判据）—— 顺序与旧实现逐条相同。
+        // ★ R50：只下发 `targetKind`（`DSH_LAUNCH_TARGET` 用的那个字符串），**不**把
+        //   `launchTarget` 对象整个传进去 —— 准备段不按目标类型分叉，见 [prepareLaunch] 的说明。
+        val prep = prepareLaunch(context, instance, targetKind, noSeccomp)
+        return startLocked(context, instance, noSeccomp, prep)
+    }
+
+    /**
+     * [beginStart] 的锁外阻塞准备段（★ R50 / ANR-01 拆出来的）。
+     *
+     * ## 为什么这一整段可以离开对象监视器
+     *
+     * 逐项检查过，**没有一项参与状态判定**，也就是说没有一项的读者是 `_state` / `handle`：
+     * - `mkdirs` / 日志轮转 / patch overlay / 会话锁清理：纯磁盘副作用；
+     * - [resolveLaunchPort]：产出的是"这次该绑哪个端口"这个**事实**（并被 [onProcessLine] 当
+     *   端口门基准用），不读也不写运行时状态；
+     * - `argvEnv` / [ProotCommand.build] / [nodeHeapMb]：构造 fork 用的不可变 [ProotCommand.Spec]。
+     *
+     * 唯一的交叉点是会话锁清理里的 `hasLiveDshProcess = activeInstanceId() != null`：它是**锁外读**，
+     * 可能读到比落锁时更旧的快照。方向是安全的 —— [planStaleSessionLockCleanup] 拿 true 时
+     * **一个都不删**（宁可不修，绝不在活会话上放弃互斥），所以偏差只会让这次少删。
+     *
+     * ⚠️ **别把"读到 false"当成已被证明的**：脏读窗口（别人已经 fork 但状态还没落）在这段锁外
+     *    准备期里理论上存在。旧实现靠整段持锁把它关死，现在关不死 —— 但**实际可达性极低**：
+     *    唯一不持 [startMutex] 的启动入口是 seccomp 兜底重试，它只在本实例 `Starting` 时才跑，
+     *    而同一实例的会话锁正是那次 run 自己刚建立/正在用的；即便撞上，本函数删的是一个
+     *    **此刻无主**的锁文件，而下一次启动（`startLocked` 的重判会走复用或重起）仍会重新清理。
+     *    登记为已知残余风险，不在这里假装"证明过了"。
+     *
+     * ## 顺序是契约，别调换
+     *
+     * 与旧实现**逐条相同**，包括两处看起来可以合并的地方：
+     * - 端口探测（[resolveLaunchPort]）在 `mkdirs` 之后、overlay 写入之前；
+     * - 会话锁清理在 overlay 写入之后（`R47SessionLockCleanupTest` 用 overlay 调用点做锚点，
+     *   断言"清理必须在写 overlay 之后、fork 之前"，见 `productionStartPathActuallyCallsTheCleanup`）。
+     *
+     * ## ⚠️ `instancePathInRootfs` 与 `homeGuest` 只在本函数内有效
+     *
+     * `homeGuest` 算出来后被 `ProotCommand.build(homeRootfs = homeGuest)` **当次**就用掉了
+     * （"建了 A 目录、HOME 指 B"那次事故的教训：两处各算一次就会漂）。锁内那一段不需要它，
+     * 所以不给 [StartPrep] 带出去 —— 带出去只会诱使下一个人在锁内再算一遍。
+     *
+     * ## 形参只有 `targetKind`，没有 `launchTarget`
+     *
+     * 本函数只用到 [LaunchTarget] 的**下发形态**（`targetKind` 字符串 → `DSH_LAUNCH_TARGET`），
+     * 不按 Instance / Preinstalled / Degraded 分支做任何事 —— 那些判定只在 [planStart] 里。
+     * 所以不把 `launchTarget` 整个对象传进来：与本条"不给 [StartPrep] 带用不上的东西"同一个口径，
+     * 避免下一个人以为准备段要按目标类型分叉。
+     */
+    private fun prepareLaunch(
+        context: Context,
+        instance: DshInstance,
+        targetKind: String,
+        noSeccomp: Boolean,
+    ): StartPrep {
+
         // K02 / BL-007：停掉别的实例并等它退出、以及清掉上一轮孤儿/残留 node 这些**阻塞步骤**，
         // 已经在 [start] 里（对象监视器之外）做完了，这里不再做 —— 既不等旧进程、也不在持锁时 sleep。
         // 走到这里时按单实例策略应当已无别的实例在跑；仍残留的极端情况（stopAndWait 超时）下面的
@@ -1262,15 +1463,168 @@ object DshRuntime {
             homeRootfs = homeGuest
         )
 
+        // 准备好就返回。**这里一个字都不写 `_state` / `handle` / `runGen`** ——
+        // 落状态与 fork 是 [startLocked] 的事（同一临界区，见那里的说明）。
+        return StartPrep(launchPort = launchPort, spec = spec)
+    }
+
+    /**
+     * 落状态 + fork + 落句柄/pid 文件 —— 启动路径上**唯一整段**持有对象监视器的地方
+     * （★ R50 / ANR-01 之后；[beginStart] 里只为 `planStart` 的判据短暂持一次，见那里的注释）。
+     *
+     * ## 为什么这一段必须整体原子（别往里加锁外的前置步骤）
+     *
+     * `State.Starting` → `ProotRunner.start` → `handle =` → `++runGen` 四步之间只要开一道缝，
+     * 第二个入口（认领 / seccomp 兜底重试 / 并发 start）就会看到"Starting 但没有活句柄"⇒
+     * [canJoinExistingRunLocked] 判不可复用 ⇒ 再 fork 一个 proot，两个进程抢同一端口。
+     * （实际书写顺序是"落 Starting / Running → `++runGen` → fork → 落 handle"：世代号必须在
+     *  fork **之前**递增，因为传给 [ProotRunner.start] 的 onLine/onExit 闭包要用它；
+     *  四步同处一个临界区这一点不变。）
+     *
+     * ## 锁内到底还剩什么（★ 逐项，别按"只剩判据 + 落状态 + fork"估算 ANR 窗口）
+     *
+     * R50 只搬走了**准备**（[prepareLaunch] 与 [beginStart] 里的 preflight）。下面这些**阻塞动作
+     * 仍然**在本函数的监视器里同步执行，主线程的 [stop] 就挡在它们后面：
+     *
+     * 1. **[ProotRunner.start] 的子进程快照**（`snapshotChildPids`，fork 前一句）：读
+     *    `proc/self/task/<tid>/children`；BL-027 真机 `childrenFilesPresent=0` ⇒ 收空集后回退
+     *    `scanProcChildren` **全表扫描**。不能挪：它是"fork 前一刻的子进程集合"，差集口径要求
+     *    它紧贴 `start()` 之前拍；而且它与 fork 同在 [ProotRunner.start] 一次调用里，
+     *    拆开要动 ProotProcessExecutor.kt（本轮不动）。
+     * 2. **`fork+exec`**（`spec.toProcessBuilder().start()`）：硬不变式的正中间 —— "落 Starting"
+     *    与"落 handle"必须夹着它、且同一个临界区。**若在这里开一道缝**（下面两条是后果推演，
+     *    不是现状）：并发入口会看到"Starting 但没有句柄"再 fork 一个 proot；而 [stop] 是
+     *    `@Synchronized`，缝一开它就能挤进来 —— 它的判据 [runningInstanceId] 只认
+     *    `State.Running`，此刻读到 null ⇒ 走 `instanceId == null` 分支把状态置 **Idle** 并返回。
+     *    随后 fork 出来的进程于是处在自相矛盾的现场：状态说"没有实例在跑"
+     *    （[activeInstanceId] 对 Idle 返回 null ⇒ 界面与任务区都不认为它在跑），而进程与端口都
+     *    真实存在。它**不是**真的停不掉（下一次 [stop] 还能靠 Round24 N-2 的 leftover 分支去终止
+     *    句柄），但那次停止是用户无从想象的"看不见的实例"，而这个矛盾状态本身就不该出现。
+     * 3. **[ProotRunner.start] 里的 pid 预解析**（`runCatching { handle.pid() }`）：反射 →
+     *    children 差集 → **`/proc` 全表扫描**；成功值缓存。
+     * 4. **`val pid = h.pid()`**：预解析成功时是**缓存命中**（一次 volatile 读，不扫）；
+     *    只有预解析失败（`-1` 按设计**不缓存**，见 `ProotRunner.Handle.pid` 的 KDoc）时，
+     *    这里会把三条路径**再走一遍**（反射 → children 差集 → `/proc` 全表扫描）—— 也就是说
+     *    "锁内扫两遍"只发生在**本来就拿不到 pid**（因而压根不写 pid 文件、孤儿保护已经不可用）
+     *    的机型上。
+     * 5. **pid 文件的一次真实 `fsync`**：[ProcessUtil.writePidFile] → [ProcessUtil.atomicWriteText]
+     *    的 `FileOutputStream` + `write` + `flush` + **`out.fd.sync()`**，外加 3 次尝试、每次之间
+     *    10ms 退避，以及同目录 `Files.move(ATOMIC_MOVE)`（在 `PID_FILE_LOCK` 里）。
+     *    注意：这一条**不是本轮加进来的** —— 旧实现整段持锁时它本来就在锁内，R50 把它留在原位
+     *    （理由见下一节）。它与 [stop] / [onProcessExit] 那两处"监视器里只做状态/句柄的配对写"
+     *    的纪律**不矛盾**：那条纪律是针对"每次停止/退出都要走一遍"的收尾临界区（在那里多等一次
+     *    落盘会直接拖慢停止），而这里是"每次启动只走一遍"，代价方向不同。
+     * 6. **四条 [DshLogBus.appendFor]**：复用早退、fork 失败、启动 banner、拿不到 pid 的警告 ——
+     *    每条都进 `DshLogBus` 的 `synchronized(lock)`（全局与实例两份环形缓冲各裁到 2000 行；
+     *    若这一行是该实例的第一行，`streamFor` 还会新建一条流、必要时按 LRU 淘汰别人的流并把它
+     *    待落盘的行入队）。写 pid 文件失败时还会多一条，来自 [ProcessUtil.writePidFile] 内部的
+     *    `onFailure`。
+     *    （看门狗协程体里那条"启动超时"**不在**本监视器里：`scope.launch` 只是提交，日志本身在
+     *    协程里打，那时锁早已释放。）
+     * 7. 失败分支的 `reportRuntime`（[DshTasks] 终态上报）与 `watchdogJob?.cancel()` /
+     *    `scope.launch{}`：前者只在 fork 抛异常时发生，后者只是取消/提交，不阻塞等待。
+     *
+     * ## 为什么 `h.pid()` 与 pid 文件的 `fsync` **不挪**（认真评估过，结论：不挪）
+     *
+     * 先划边界：这两件事**不参与状态判定**，挪出去**不会**破坏上面那条硬不变式 —— `handle` 与
+     * `++runGen` 都排在它们之前，锁放开后 [canJoinExistingRunLocked] 仍然读到"Starting/Running
+     * 且有活句柄"。所以拦人的不是不变式本身，而是下面这条**顺序约束**：
+     *
+     * 这两步的产出（`launchedPid` 与磁盘上的 `dsh.pid`）正是进程退出时**结算**要用的东西：
+     * onExit 闭包读 `launchedPid.get()` 并把它当 `exitedProotPid` 传给 [onProcessExit]，
+     * 后者据此做 pid 文件的 K03 compare-and-delete（`pidFileMayBeDeleted` 要求"文件里的 pid
+     * == 退出进程的 pid"才删；`Unreadable` 一律不删）。把它们挪到锁外，下面这些**测试里造不出来、
+     * 但真机上会发生**的交错就成了可能：
+     *
+     * 1. **"先写后删"这个次序会丢**：退出结算段（[onProcessExit] 的
+     *    `synchronized(this) { … planExitSettlement … }`）与本函数的临界区是**同一把监视器**，
+     *    而 `removePidFile(instance.id, exitedProotPid)` 排在结算之后 —— 所以那条删除**必然**
+     *    落在本临界区（含 pid 文件写入）结束之后，compare-and-delete 一定能看到刚写进去的 pid。
+     *    （另一条更早的删除出口是 [onProcessExit] 顶部的"世代不符 / 归属不符"分支 —— 它确实在
+     *    锁外删文件，而且**能**与本临界区交错。但它是按**旧 run 的 pid** 做 compare-and-delete：
+     *    那时文件要么还不存在（Missing ⇒ 删除是 no-op），要么已经是**新** pid（不相等 ⇒ 不删），
+     *    所以它不会动本轮要写的那份。这一点不构成本轮的安全论据之外的新风险，只是别把它读成
+     *    "所有删除都在锁后"。）
+     *    写入一旦挪到锁外，这个次序就没了：onExit 可以先结算（文件还不存在 ⇒ Missing ⇒ 删除是
+     *    no-op），随后锁外那次写入把一份**死 pid** 重新写出来。
+     *
+     *    ⚠️ 如实登记一个**今天就存在**的窄洞（与本改动无关、也不是本次要修的）：如果子进程在
+     *    `val pid = h.pid()` 返回之前就退出，onExit 读到的是 `launchedPid` 的初值 `0`，
+     *    `pidFileMayBeDeleted(Present(<真 pid>), 0)` 恒 false ⇒ 删除不成立，随后写出的 pid 文件
+     *    会留成"指向死 pid"的凭证。监视器**关不住**这一条（`launchedPid.get()` 本来就在锁外读），
+     *    所以它不能拿来做"必须留锁内"的理由，只是别把它误当成已修。
+     * 2. **`writePidFile` 与 [stop] 的收尾交叉**：`stop()` 是 `@Synchronized`，所以在当前写法下
+     *    它**只能**在本函数整个临界区（含 pid 文件写入）结束之后才开始；它的收尾协程随后
+     *    `removePidFile(instanceId, prootPid)` 删的就是那份真实存在、且 pid 对得上的文件。
+     *    写入挪到锁外就没有这个次序了：读循环在 [ProotRunner.start] 里就起来了，子进程可能很快
+     *    打出 READY ⇒ `onProcessLine` 把状态推到 `Running` ⇒ 一次 [stop] 走完整条停止链，
+     *    而**锁外那次写入的时机不受任何约束**（线程调度说了算）—— 它完全可能排在
+     *    `removePidFile` 之后，把一份指向已死进程的 pid 文件**重新创建**出来。
+     *    代价：下次冷启 adoptOrphan 会按 BL-149b 收掉它，但它本不该出现。
+     * 3. **收益与代价不成比例**：`h.pid()` 在正常路径上是缓存命中（一次 volatile 读，不扫 /proc）；
+     *    `fd.sync()` 是一次几百字节文件的落盘。为省这两下而给 adoptOrphan / killStale / stop
+     *    三族 compare-and-delete 各加一条今天不需要容忍的时序假设，不划算。
+     *
+     * 结论：**不挪**。真要挪，安全形态是"锁内只落 handle/gen/launchedPid，锁外补 pid 文件，
+     * 并让 pid 文件的写与删除共用一条有序队列（或让 `launchedPid` 先于 fork 就可预知）" ——
+     * 那是一次独立改动（还要配合 ProotProcessExecutor 的预解析契约），不该塞进一次"把注释改成
+     * 实话"的提交里。宁可保守。
+     *
+     * ## R50 改了什么
+     *
+     * 1. **入口多了一道 [canJoinExistingRunLocked] 闸门**。锁外准备那段里世界会变，
+     *    旧实现靠整段持锁天然屏蔽，现在必须显式重判 —— 这不是防御性代码，是拆分的前提。
+     * 2. **生命周期复位下沉到这里**（`stopRequestedFor` / 认领巡检 / seccomp 兜底机会 /
+     *    `nodePid = 0`）：它们改的是全局字段，只能在"确认这一轮真的要 fork"之后动。
+     *    ⚠️ 副作用：`planStart` 判 Reuse 的路径**不进本函数**，那四个复位因此不再发生在"复用活实例"
+     *    的时候 —— 有意的，理由见 [beginStart] 的"还剩什么代价 3"。
+     * 3. **启动日志挪到 fork 之后**：`DshLogBus.appendFor` 是真实的锁竞争点（进
+     *    `DshLogBus.lock` 拿实例环形缓冲，必要时还要新建/淘汰实例流），与"主线程 `stop()` 被挡
+     *    多久"直接相关。内容语义没变 —— 实例页看到的仍是同一行。
+     *    ⚠️ **顺序变了，别按"和以前完全一样"读**：[ProotRunner.start] 在返回前就
+     *    `scope.launch(Dispatchers.IO)` 起了读循环，`onLine` → [onProcessLine] 的第一句就是
+     *    `DshLogBus.appendFor` —— 它只抢 `DshLogBus.lock`、**不抢本对象监视器**，因此子进程的
+     *    前几行输出**可能先于本行**落进同一个实例流。旧实现这行在 fork 之前打，不可能被抢先。
+     *
+     * @param prep 锁外准备段的产出，见 [StartPrep] / [prepareLaunch]。
+     */
+    @Synchronized
+    private fun startLocked(
+        context: Context,
+        instance: DshInstance,
+        noSeccomp: Boolean,
+        prep: StartPrep,
+    ): StartOutcome {
+        val launchPort = prep.launchPort
+        val spec = prep.spec
+        // ★ R50：锁外准备期间别的入口可能已经把同一实例起起来了（认领 / seccomp 兜底重试 /
+        //   并发 start —— 后者绕开 [startMutex]）。这里必须先重判再往下走，否则会 fork 第二个 proot。
+        //
+        //   判据与 [beginStart] 里那次**同一个纯函数**（[canJoinExistingRunLocked]），不是"再写一遍"。
+        //   放弃时**什么都不写**：`_state` 归那一轮、`handle` 归那一轮，本次准备的磁盘副作用
+        //   （`mkdirs` / 端口探测 / overlay / 会话锁清理）都是幂等的，见 [beginStart] 的
+        //   "还剩什么代价 2"。
+        if (canJoinExistingRunLocked(instance.id)) {
+            DshLogBus.appendFor(
+                instance.id,
+                "[runtime] ${instance.name} 已在运行，复用现有进程（准备期间另一入口已把它起起来了）"
+            )
+            return StartOutcome.Started
+        }
+        // ★ Round24 A3（含 E4-N-4 的归属收紧）：只清**本实例**的"主动停止"标记（判据见纯函数
+        //   [shouldClearStopRequested]）。旧实现无条件 `stopRequestedFor = null`："停 A → 立刻起 B"
+        //   时会把 A 的标记偷走，于是 A 的进程随后退出（code=143）被当成"意外退出"上报
+        //   （错误 Toast + 任务区 DONE）。反过来，本实例自己的旧标记必须清掉：不清的话，
+        //   seccomp 重试/停后秒启起来的新 run 若是自己崩掉（而不是被停），onProcessExit 会读到
+        //   一个过期的"主动停止"标记，把崩溃静默成"已停止"（E4 A3 CONFIRMED）。
+        if (shouldClearStopRequested(stopRequestedFor, instance.id)) stopRequestedFor = null
+        adoptWatcher?.cancel()  // 新一轮启动接管：旧的"认领巡检"立即失效
+        if (!noSeccomp) seccompFallbackUsed.remove(instance.id) // 每次用户主动启动都重新给一次兜底机会
+        // 新生命周期：清掉上一次记下的 node pid（那是上一个实例的，留着只会误导停止逻辑）
+        nodePid = 0
+
         _state.value = State.Starting(instance.id, instance.name)
         _running.value = Running(instance.id, launchPort, null)
-        // 实例级：本次启动的参数（版本/profile/端口）是"这个实例自己的运行记录"，
-        // 用户点开它的日志页第一眼就该看到
-        DshLogBus.appendFor(
-            instance.id,
-            "[runtime] 启动 ${instance.name}（dsh ${instance.dshVersion ?: "?"}，" +
-                "profile=${instance.profile}，端口=${if (launchPort == 0) "自动" else launchPort.toString()}）"
-        )
 
         // onExit 需要知道"是哪一个 proot pid 退出的"（K03 compare-and-delete 用它判断能否删 pid 文件）。
         // 用 AtomicLong 捕获：onExit 只会在进程退出时触发——那一定晚于下面的 launchedPid.set(...)。
@@ -1304,10 +1658,34 @@ object DshRuntime {
             return StartOutcome.Failed(reason)
         }
         handle = ProcessHandle(h, instance.id)
+        // ★ R50 评估结论：**不把 pid 解析挪出监视器**（判据与代价见本函数的 KDoc
+        //   "为什么 `h.pid()` 与 pid 文件的 `fsync` 不挪"）。要点：`launchedPid` 是 onExit
+        //   做 pid 文件 K03 compare-and-delete 的唯一依据，而 monitor 在这里的作用是"让 fork 与
+        //   落 handle/launchedPid 之间不出现别的启动或停止路径"，不是给回调上锁。
+        //   预解析成功时这里是缓存命中（不扫 /proc）；只有预解析已经失败（-1 不缓存）才会再扫一次。
         val pid = h.pid()
         launchedPid.set(pid)
+        // 实例级：本次启动的参数（版本/profile/端口）是"这个实例自己的运行记录"，
+        // 用户点开它的日志页第一眼就该看到。
+        // ★ R50 / ANR-01：位置从"落 Starting 之前"挪到**fork 之后** —— 这行日志要进
+        //   `DshLogBus` 的 `synchronized(lock)`（实例流按需创建、缓冲裁到 2000 行、必要时按 LRU
+        //   淘汰别的流），是这把监视器里少数真实的锁竞争点。内容语义不变：仍是"这一次启动"的记录。
+        //   ⚠️ 但**顺序确实变了**：[ProotRunner.start] 返回前就已 `scope.launch(Dispatchers.IO)`
+        //   起了读循环，`onLine` → [onProcessLine] 第一句就是 `DshLogBus.appendFor`，而它只抢
+        //   `DshLogBus.lock`、不抢本对象监视器 ⇒ 子进程的**前几行输出可能先于本行**落进同一个
+        //   实例流。旧实现本行在 fork 之前打，不可能被抢先。读实例页时别把"banner 不在第一行"
+        //   当成丢日志。
+        DshLogBus.appendFor(
+            instance.id,
+            "[runtime] 启动 ${instance.name}（dsh ${instance.dshVersion ?: "?"}，" +
+                "profile=${instance.profile}，端口=${if (launchPort == 0) "自动" else launchPort.toString()}）"
+        )
         // pid 文件只给"孤儿认领/清理"（冷启时按 cmdline 校验）用，所以这里记的是**proot 的 pid**；
         // node 的 pid 另有 dsh-node.pid（由脚本写，停止时用它精确终止，见 [terminateNodeProcess]）。
+        //
+        // ★ R50 评估结论：这一次写入（含 atomicWriteText 里的 `fd.sync()`）**留在监视器里** ——
+        //   一旦挪出去，[stop] 可能先完成"终止 + removePidFile"，随后这次写入把一份**死 pid** 的
+        //   文件重新创建出来。详见本函数 KDoc 的"为什么 `h.pid()` 与 pid 文件的 `fsync` 不挪"。
         if (pid > 0) {
             ProcessUtil.writePidFile(instance.id, pid, launchPort)
         } else {
@@ -2260,7 +2638,7 @@ object DshRuntime {
         //
         // 删掉的那段是锁外的读-判-写：`activeInstanceId()` 读、`if (instanceId == null)` 判、
         // 然后**不持锁**写 `_state.value = State.Idle` / `_running.value = null`。判断与两次写之间
-        // 没有任何保护，谁在这 200~300ns 里落了 `State.Starting`（唯一写点 `startLocked` 的 :1125，
+        // 没有任何保护，谁在这 200~300ns 里落了 `State.Starting`（唯一写点 [startLocked]，
         // 并发入口只有绕开 [startMutex] 的 seccomp 重试），那个 `Starting` 就会被无条件抹成 `Idle`。
         // 同一段写还顺带抹掉带 `reason` 的 `Failed`（`Failed → Idle` 会连带丢掉失败原因）。
         //
@@ -2445,7 +2823,7 @@ object DshRuntime {
         )
         scope.launch {
             // ★ Round24 A1b（E1-01 / E2-3）：这条重试**绕过 startMutex**，而 onProcessExit 清的是
-            //   **全局** handle —— 从"决定重试"到"真的进 startLocked"之间（调度延迟 + 日志 IO），
+            //   **全局** handle —— 从"决定重试"到"真的进 beginStart"之间（调度延迟 + 日志 IO），
             //   用户完全可能已经启动了另一个实例（甚至同实例的新一次 run）。不复核的话，这次迟到
             //   的重试会带着 noSeccomp 把新 run 的句柄/状态整个覆盖掉（E1-01 🔴）。
             //   判据：我还拥有通道，且状态仍是我这次生命周期留下的 Starting。
@@ -2461,7 +2839,7 @@ object DshRuntime {
                 )
                 return@launch
             }
-            runCatching { startLocked(ctx, instance, noSeccomp = true) }
+            runCatching { beginStart(ctx, instance, noSeccomp = true) }
                 .onFailure {
                     DshLogBus.appendFor(instance.id, "[runtime] seccomp 兜底重试失败：${it.message}")
                 }

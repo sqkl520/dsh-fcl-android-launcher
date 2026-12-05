@@ -68,3 +68,17 @@ tools/honor-adb/i386/
 tools/honor-adb/android_winusb.inf
 tools/honor-adb/androidwinusb*.cat
 tools/honor-adb/source.properties
+
+# ---- 隔离区：误删恢复的暂存处（**不是垃圾**，见下）----
+# 2026-12-05 21:57 事故：`build-zero.sh` 的构建产物（`_zero` 22 个 APK、`_z-02`~`_z-05`
+# 四个 worktree、`_apk-backup-early` 11 个早期 APK）散落在 D:\Projects 根下，
+# 既没进 `git status`、也没有 ignore 标记，被另一轮"清理残留"当成无主垃圾永久删除了
+# （`_zero` 与 `_apk-backup-early` 未进回收站，只能从 output/ 重编；`_z-*` 侥幸在回收站里捞回）。
+#
+# 两条教训，写在这里防复发：
+# 1. **构建产物不许散落在项目根的上级目录**——放仓库内已被忽略的目录，别在 D:\Projects 下拉屎。
+# 2. **ignore ≠ 可删**。名字像临时的目录，要么显式登记用途，要么就别放在会被扫到的地方。
+#
+# 本目录只增不减之前先确认：里面每一份都要么能重建、要么已确认无用。
+# 脚本一律不得自动清理本目录（见 CLAUDE.md 的"output 老版本 APK 永不删"同类红线）。
+/_quarantine-*/

@@ -58,6 +58,10 @@ class DshResourceFormatTest {
         // %1$s = 内层自检细节；下面那条 %1$d 是 proot 退出码
         "dsh_bootstrap_verify_failed_prefix" to arrayOf<Any>("proot exited with code 1"),
         "dsh_bootstrap_verify_proot_failed" to arrayOf<Any>(1, "dsh-probe: node = FAIL"),
+        // %1$s = 期望的探针脚本绝对路径。探针缺失时**不再现写假探针**（那会让"探针缺失"这一支
+        // 恒真），而是直接报失败并给出这个路径 —— 见 DshBootstrap.verifySync 的注释。
+        "dsh_bootstrap_verify_probe_missing" to
+            arrayOf<Any>("/data/user/0/com.tungsten.fcl/files/dsh/scripts/probe.sh"),
         // ProotCommand.preflight：%1$s 是宿主侧脚本的绝对路径
         "dsh_preflight_missing_script" to arrayOf<Any>("/data/user/0/com.tungsten.fcl/files/dsh/scripts/start-dsh.sh"),
 
@@ -302,6 +306,45 @@ class DshResourceFormatTest {
     }
 
     // --- 工具 ---------------------------------------------------------------
+
+    /**
+     * ★ R50：`dsh_bootstrap_verify_probe_missing` 的动作指引必须是**应用内**能恢复的那条路。
+     *
+     * 钉什么、为什么：
+     * - 该文案说的是"探针随底座脚本一起缺失"（`verifySync` 判 `probe.sh` 不在）。真正管用的动作
+     *   全在应用内：准备页的「重试」（走 `install()`，R50 起它的重解压判据包含 `probe.sh`，
+     *   探针缺失时会重解 scripts；rootfs 不需要更新时不动 rootfs）与「重新开始」（删 `version` +
+     *   `forceExtract`，会连 rootfs 一起重解，是二线手段）。让用户**重装 APK** 代价高，且不保证
+     *   命中 `filesDir` 里那份残缺的 `scripts`，是错误的方向。
+     * - 判据落在"按钮名逐字一致"上（与 [R29CopyDeferTest] 钉「重试」同一手法）：文案里引的两个
+     *   名字必须是本语言 `dsh_action_retry` / `dsh_setup_restart` 的真值。谁将来改了按钮名而没
+     *   改文案，这条立刻红。
+     *
+     * 反面用例（不许出现"请重新安装"）不做文本匹配：英文版正当地写了 "Reinstalling the app is
+     * not needed"（解释性否定），按关键词判会把它误伤。按钮名一致已经足够挡住"把用户导向重装" ——
+     * 那样写就引用不到这两个按钮名了。
+     */
+    @Test
+    fun probeMissingCopyPointsAtInAppRecovery() {
+        // 两个按钮名都必须被文案引用，且都要取自**本语言**的资源（不是写死的字面量）
+        val buttonKeys = listOf("dsh_action_retry", "dsh_setup_restart")
+        THREE_LOCALES.forEach { rel ->
+            val file = resolve(rel)
+                ?: throw AssertionError("找不到 $rel（三语校验必须真的读到三份文件，不能跳过）")
+            val strings = parseStrings(file)
+            val body = strings["dsh_bootstrap_verify_probe_missing"]
+                ?: throw AssertionError("@string/dsh_bootstrap_verify_probe_missing 在 $rel 中缺失")
+            buttonKeys.forEach { key ->
+                val label = strings[key]
+                    ?: throw AssertionError("$rel 缺 $key —— 无法核对文案里的按钮名")
+                assertTrue(
+                    "$rel 的探针缺失文案没有提到「$label」（$key）：实际=$body —— " +
+                        "它必须把用户指向准备页那两个按钮，而不是重装 APK",
+                    body.contains(label)
+                )
+            }
+        }
+    }
 
     private companion object {
         /**

@@ -342,6 +342,16 @@
     <string name="dsh_bootstrap_verify_failed_prefix">檢測未通過：%1$s</string>
     <string name="dsh_bootstrap_verify_ok">proot + rootfs 正常</string>
     <string name="dsh_bootstrap_verify_proot_failed">proot 執行失敗（結束碼 %1$d）：%2$s</string>
+    <!-- 探針指令碼不存在：scripts 目錄不完整（指令碼沒解壓縮出來 / 解壓縮只走了一半）。**必須**判失敗，
+         不能現寫假探針（那樣「探針缺失」這一支恆真，見 DshBootstrap.verifySync 的註解）。
+         動作指引必須指向**應用程式內**能恢復的那條路，且要與程式實際能力對得上：
+         - 「重試」（dsh_action_retry）走 DshBootstrap.install，R50 起它的 scripts 重解壓縮判據
+           包含 probe.sh ⇒ 探針缺失時點它就會重解指令碼（rootfs 不需要更新時不會動 rootfs）；
+         - 「重新開始」（dsh_setup_restart）是更重的那條（刪 version + forceExtract，會重解 rootfs），
+           留作重試仍失敗時的第二線手段。
+         不能寫「重新安裝 APK」：代價高，且不保證命中 filesDir 裡那份殘缺的 scripts。
+         %1$s = 期望的探針絕對路徑 -->
+    <string name="dsh_bootstrap_verify_probe_missing">檢測指令碼缺失（%1$s），本機執行環境指令碼不完整。請開啟準備執行環境頁重新解壓縮：先點「重試」重新解壓縮指令碼，仍失敗再點「重新開始」。不必重新安裝應用程式，實例與 API Key 不受影響。</string>
     <string name="dsh_bootstrap_rootfs_layout_bad">rootfs 內容異常：找不到 bin/sh 或 usr/bin/env（請確認封裝時沒有多套一層目錄）</string>
     <string name="dsh_preflight_no_proot">缺少 proot 執行檔（預期 jniLibs 裡的 libproot.so 或 assets/dsh/proot/libproot.so）</string>
     <string name="dsh_preflight_proot_not_executable">proot 二進位檔沒有執行權限（assets 方案在 Android 10+ 常因 W^X 限制無法執行，請改用 jniLibs 封裝）</string>

@@ -389,13 +389,45 @@ public class Assert {
     }
 }
 EOF
+# --- Assume：环境不满足时跳过用例 ---------------------------------------------
+# 用来区分三件事，别混为一谈：
+#   · PASS  = 断言真的跑过且成立
+#   · SKIP  = 前提不成立，**什么都没验证**（例如 Windows 上削只读位成功但 root 仍能写）
+#   · FAIL  = 断言跑过但不成立
+# 原来的 MiniRunner 只有 PASS/FAIL 两态，跳过的用例要么被写成 `if (!前提) return`（伪装成
+# PASS —— 最坏的一种，绿了但什么都没测），要么整个用例不写（连存在性都看不见）。
+# R49 的轮转写回失败用例天生依赖"文件能削成只读且真写不进去"，在 root/容器里构造不出来，
+# 必须能如实报 SKIP。抛一个专用异常类型，由 MiniRunner 认出来单独计数。
+mkdir -p "$OUT/org/junit"
+cat > "$OUT/org/junit/Assume.java" <<'EOF'
+package org.junit;
+
+/** 前提不成立时抛 {@link AssumptionViolated}，MiniRunner 据此记 SKIP（不是 PASS 也不是 FAIL）。 */
+public class Assume {
+    /** MiniRunner 认得这个类型；测试代码不需要直接引用它。 */
+    public static class AssumptionViolated extends RuntimeException {
+        public AssumptionViolated(String m) { super(m); }
+    }
+    public static void assumeTrue(boolean c) { assumeTrue(null, c); }
+    public static void assumeTrue(String m, boolean c) {
+        if (!c) throw new AssumptionViolated(m == null ? "assumption failed" : m);
+    }
+    public static void assumeFalse(boolean c) { assumeFalse(null, c); }
+    public static void assumeFalse(String m, boolean c) {
+        if (c) throw new AssumptionViolated(m == null ? "assumption failed" : m);
+    }
+    public static void assumeNotNull(Object... os) {
+        for (Object o : os) assumeTrue("assumed not null", o != null);
+    }
+}
+EOF
 cat > "$OUT/MiniRunner.java" <<'EOF'
 import java.lang.reflect.*;
 
 /** 极简 JUnit 替代：实例化测试类，反射调用所有 @Test 方法（每个用例前后各跑一次 @Before/@After） */
 public class MiniRunner {
     public static void main(String[] args) throws Exception {
-        int total = 0, failed = 0;
+        int total = 0, failed = 0, skipped = 0;
         for (String cn : args) {
             Class<?> c = Class.forName(cn);
             // 收集 @Before/@After：每个用例都要用**新实例**跑一次，不能跨用例共享（那会让用例之间互相影响）
@@ -440,6 +472,11 @@ public class MiniRunner {
                 }
                 if (failure == null) {
                     System.out.println("PASS  " + cn + "." + m.getName());
+                } else if (failure instanceof org.junit.Assume.AssumptionViolated) {
+                    // 前提不成立 = **一条断言都没验证**。既不许算 PASS（会让基线虚高、
+                    // 看不出"这条用例在本平台上形同不存在"），也不该算 FAIL（那不是代码坏了）。
+                    skipped++;
+                    System.out.println("SKIP  " + cn + "." + m.getName() + "  -> " + failure.getMessage());
                 } else {
                     failed++;
                     System.out.println("FAIL  " + cn + "." + m.getName() + "  -> " + failure);
@@ -448,7 +485,8 @@ public class MiniRunner {
             }
         }
         System.out.println("---------------------------------------------");
-        System.out.println("TOTAL=" + total + "  FAILED=" + failed);
+        // SKIP 单列：TOTAL 含 SKIP（口径不变，别处的历史数字可比），但 PASS 数要能自己算出来。
+        System.out.println("TOTAL=" + total + "  FAILED=" + failed + "  SKIPPED=" + skipped);
         System.exit(failed == 0 ? 0 : 1);
     }
 }
@@ -459,6 +497,7 @@ EOF
 #   而是让引用它的 MiniRunner 报"找不到符号"，看起来像源码写错了。
 javac -nowarn -encoding UTF-8 -d "$OUT" \
   "$OUT/org/junit/Test.java" "$OUT/org/junit/Before.java" "$OUT/org/junit/After.java" "$OUT/org/junit/Assert.java" \
+  "$OUT/org/junit/Assume.java" \
   "$OUT/MiniRunner.java" || exit 1
 
 # --- 2) 编译测试源码 ----------------------------------------------------------
