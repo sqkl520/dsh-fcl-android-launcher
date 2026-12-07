@@ -1,0 +1,60 @@
+# dsh-fcl-android-launcher 的编辑器配置
+#
+# 从 D:\Projects\docs\templates\.editorconfig 抄来，按本仓实际情况调整：
+#   · 产物是 Android APK，跑在手机上（Linux），行尾 LF 正确，不用改 crlf 变体
+#   · Kotlin 4 空格与 ktlint 默认一致；Java 4 空格与 Google Java Style 一致
+#
+# 这份文件只在**保存时**生效，不重排存量。加它不会产生 diff。
+#
+# 下面 `[*.{kt,kts}]` 段里的 `ktlint_*` 键是 ktlint 的配置载体——
+# 外部规范文档 §20.2 记过一个坑：判据要匹配**键的形态**而不是
+# 注释里出现的 "ktlint" 字样，否则一句注释就能骗过检查。
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{js,mjs,cjs,jsx,ts,tsx,json,jsonc,yml,yaml,css,scss,html,vue}]
+indent_size = 2
+
+# ---------------------------------------------------------------------------
+# Kotlin：ktlint 的配置落点
+#
+# 这几行是 ktlint 认的键（ktlint 1.5 的规则集）。写在这里而不是 .ktlint 文件里，
+# 是因为本仓已有 .editorconfig 的使用场景（IDE 与 CI 共用一份配置）。
+#
+# ktlint_code_style = official 是默认值，但显式写出来，避免上游改默认值后
+# CI 与本地 IDE 突然不一致。
+# ---------------------------------------------------------------------------
+[*.{kt,kts}]
+indent_size = 4
+ktlint_code_style = official
+# 关掉两条规则，理由是存量数字（2026-12-07 实测）：
+#   trailing-comma-on-call-site：本仓存量 2080 处不合规，且与 Kotlin 官方风格指南
+#     的「允许多行调用的最后一个参数后加逗号」是两种取舍，不是错误
+#   function-signature：存量 2031 处，属于格式化器才会产生的差异，不影响可读性
+# 这两条是「仅改动文件」门禁也挡不住的历史包袱，先关掉；等存量清零再开。
+ktlint_standard_trailing-comma-on-call-site = disabled
+ktlint_standard_function-signature = disabled
+
+# ---------------------------------------------------------------------------
+# Java：4 空格（Google Java Style）
+# ---------------------------------------------------------------------------
+[*.java]
+indent_size = 4
+
+# ---------------------------------------------------------------------------
+# 二进制与生成物：不要让编辑器碰
+# ---------------------------------------------------------------------------
+[*.{png,jpg,jpeg,webp,gif,ico,jar,apk,pak,zip,exe,dll,so,dylib,woff,woff2,ttf,xz}]
+insert_final_newline = false
+trim_trailing_whitespace = false
