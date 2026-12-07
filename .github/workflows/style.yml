@@ -81,25 +81,22 @@ jobs:
   # ---------------------------------------------------------------------------
   # Java 侧：本仓 Java 占 65%（422 个文件），比 Kotlin 还多。
   #
-  # 基线（2026-12-07 实测，checkstyle 10.21.0 + 本仓已有的 config/checkstyle/checkstyle.xml）：
-  #   全量 422 个文件 → 157 条违规，但其中 156 条在 ZipFileSystem/，
-  #   那是 OpenJDK 的 com.sun.nio.zipfs 移植（文件头是 Oracle 版权），不是自有代码。
-  #   FCL/ 自有代码 422 个文件里**只有 1 条**（RuntimeUtils.java:274 的 Javadoc 标签未闭合）。
+  # 基线（2026-12-08 实测，checkstyle 10.21.0 + config/checkstyle/checkstyle.xml）：
+  #   全量 422 个文件 → 157 条违规，其中 156 条在 ZipFileSystem/
+  #   （OpenJDK com.sun.nio.zipfs 的移植，Oracle 版权），已通过 checkstyle.xml 里的
+  #   BeforeExecutionExclusionFileFilter 排除。
+  #   剩下 1 条在 FCL/RuntimeUtils.java:274（Javadoc 里 `<dest>.tmp` 被当成 HTML 标签），
+  #   已修成 {@code <dest>.tmp}。
   #
-  # 所以 Java 这边的形态和 Kotlin 不同：不是「存量太多只好只查改动」，
-  # 而是「自有代码本来就基本干净」。按 §四 的判定表，接近全量门禁，
-  # 只是要把移植代码排除掉——排除交给 checkstyle 自己的
-  # BeforeExecutionExclusionFileFilter，改仓库的 checkstyle.xml 加一条 ZipFileSystem 规则。
-  #
-  # 在那之前，这一段先只查改动文件：它不会误伤，也不会因为移植代码永远红。
+  # 所以 Java 是**全量门禁**：排除移植代码后，422 个自有文件 0 条违规。
+  # 这是 §四 判定表里的第一行「格式化违规 = 0 → 全量门禁」，最强也最简单。
+  # 和 Kotlin 不同——Kotlin 存量 4533 条，只能按行查。
   # ---------------------------------------------------------------------------
-  checkstyle-changed:
-    name: checkstyle (changed files only)
+  checkstyle-full:
+    name: checkstyle (full)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
@@ -122,30 +119,16 @@ jobs:
               https://github.com/checkstyle/checkstyle/releases/download/checkstyle-10.21.0/checkstyle-10.21.0-all.jar
           fi
 
-      - name: checkstyle on changed files
+      - name: checkstyle (full)
         run: |
           set -eu
-
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="${{ github.event.pull_request.base.sha }}"
-          else
-            base="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"
-          fi
-          echo "基线提交: $base"
-
-          # ZipFileSystem/ 是 OpenJDK 移植（Oracle 版权），不参与——
-          # 规则集里已经有一条 BeforeExecutionExclusionFileFilter 挡住 lwjgl/libsdl/fakefx，
-          # 这里再加一道，免得将来那条被改掉后移植代码的 156 条噪音涌进来。
-          changed="$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- '*.java' \
-                     | grep -v '^ZipFileSystem/' || true)"
-          if [ -z "$changed" ]; then
-            echo "本次改动没有自有 Java 文件，跳过"
-            exit 0
-          fi
-          echo "本次改动的 Java 文件："
-          echo "$changed"
-
-          printf '%s\n' "$changed" | tr '\n' '\0' \
-            | xargs -0 java -jar ~/.checkstyle/checkstyle-10.21.0-all.jar \
-                -c config/checkstyle/checkstyle.xml
-          echo "checkstyle: OK（仅检查本次改动）"
+          # ZipFileSystem/ 由 checkstyle.xml 的 BeforeExecutionExclusionFileFilter 排除，
+          # 这里不再用 grep 过滤——排除规则只有一处，避免两处漂移。
+          # 参数走 argfile：422 个文件的路径直接展开会超过命令行长度上限。
+          {
+            echo '-c'
+            echo 'config/checkstyle/checkstyle.xml'
+            git ls-files '*.java'
+          } > /tmp/checkstyle-args.txt
+          java -jar ~/.checkstyle/checkstyle-10.21.0-all.jar @/tmp/checkstyle-args.txt
+          echo "checkstyle: OK（全量，移植代码已由配置排除）"

@@ -25,9 +25,12 @@
         <property name="fileExtensions" value="properties"/>
     </module>
 
-    <!-- 移植/第三方代码不参与检查：lwjgl、libsdl、fakefx（OpenJFX 遗留移植，迁移中将被删除） -->
+    <!-- 移植/第三方代码不参与检查：lwjgl、libsdl、fakefx（OpenJFX 遗留移植，迁移中将被删除）、
+         ZipFileSystem（OpenJDK com.sun.nio.zipfs 的移植，文件头是 Oracle 版权）。
+         2026-12-08 实测：ZipFileSystem/ 有 156 条违规，占全仓 157 条里的 99%；
+         FCL/ 自有代码 422 个文件里 0 条。不排除它，这条门禁就永远是红的。 -->
     <module name="BeforeExecutionExclusionFileFilter">
-        <property name="fileNamePattern" value=".*[\\/](?:lwjgl|libsdl|fakefx)[\\/].*"/>
+        <property name="fileNamePattern" value=".*[\\/](?:lwjgl|libsdl|fakefx|ZipFileSystem)[\\/].*"/>
     </module>
 
     <!-- 单文件最大行数，防止巨型文件 -->
