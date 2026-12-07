@@ -1,5 +1,6 @@
 package com.dsh
 
+import com.dsh.core.ProotProcessExecutor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -210,7 +211,237 @@ class R49SilentFailureTest {
         )
     }
 
+    // ===== 4. ProotProcessExecutor（T-40）的诊断与 stdin 收口 =================
+
+    /**
+     * `terminate` / `destroyActive` 里的诊断必须全部走 [ProotProcessExecutor.appendQuietly]。
+     *
+     * ## T-40 的真实后果（为什么这不是"多包一层"）
+     *
+     * 这两个函数跑在 `dsh-proot-watchdog`（超时终止）与 `dsh-proot-kill`（升级强杀）两条守护线程上。
+     * 线程上抛未捕获异常 = `CrashReporter` 装的 default handler
+     * （`Thread.setDefaultUncaughtExceptionHandler`，见 `CrashReporter.install`）
+     * ⇒ `killCurrentProcess()`（`android.os.Process.killProcess` + `System.exit(10)`）
+     * ⇒ **整个 App 被终止**，而不只是"这一次取消失败"。
+     *
+     * ## 为什么逐点包而不是整段 runCatching
+     *
+     * 整段包会把 `terminate` 里真正该发出的信号（sendSignal / destroy / destroyForcibly）的失败
+     * 一并吞进同一个 catch，"取消没做成"就彻底无痕 —— 那正是本项目反复踩过的"过度防御 ⇒ 静默失败"。
+     * 所以判据是**只**把诊断出口收口，信号调用与它们的 `runCatching` 原样保留。
+     *
+     * 变异验证（逐点实测过，不是推断）：把 `terminate` / `destroyActive` 里**任一处**
+     * `appendQuietly(` 改回 `DshLogBus.append(` ⇒ 本条变红。这条测试**只**管这两段；
+     * `dsh-proot-watchdog` 里那处由 [watchdogGuardsThrowableButDoesNotGoSilent] 管，
+     * `ProotRunner.start` 里那处由 [prootRunnerStartClosesChildStdin] 管。
+     */
+    @Test
+    fun prootTerminateDiagnosticsGoThroughGuardedEmitter() {
+        val text = executor.readText()
+
+        // ① 发射器本身必须是"吞异常"形态，而不是又一个裸 append
+        assertTrue(
+            "★ T-40：appendQuietly 必须是 runCatching 包住的单行发射器；" +
+                "找不到 `fun appendQuietly(line: String) { runCatching { DshLogBus.append(line) } }`",
+            Regex(
+                """fun appendQuietly\(line: String\) \{\s*runCatching \{ DshLogBus\.append\(line\) \}\s*\}"""
+            ).containsMatchIn(text)
+        )
+
+        // ② 两个调用链（terminate 的信号分支 + destroyActive 的逐条兜底）里不许再有裸 append
+        for ((name, start, end) in listOf(
+            Triple("terminate", "private fun terminate(active: Active)", "private class Active("),
+            Triple("destroyActive", "fun destroyActive(tag: String? = null) {", "private fun terminate(active: Active)")
+        )) {
+            val from = text.indexOf(start)
+            val to = text.indexOf(end, from + start.length)
+            assertTrue("切片 $name 起点未命中（源码结构变了？）：$start", from >= 0)
+            assertTrue("切片 $name 终点未命中：$end", to > from)
+            val body = text.substring(from, to)
+            val code = codeLines(body)
+            val bare = code.filter { it.contains("DshLogBus.append(") }
+            assertEquals(
+                "★ T-40：$name 里不许再有裸 DshLogBus.append —— 它若抛，异常会穿出守护线程，" +
+                    "CrashReporter 会 killCurrentProcess() 把整个 App 带走；必须走 appendQuietly。" +
+                    "实测裸调用：${bare.map { it.trim() }}",
+                0, bare.size
+            )
+            assertTrue(
+                "★ T-40：$name 的诊断必须真的还在（别为了过测试把日志删了）—— 代码行里找不到 appendQuietly(",
+                code.any { it.contains("appendQuietly(") }
+            )
+        }
+    }
+
+    /**
+     * 看门狗线程：`terminate(active)` 外面必须有 `catch (t: Throwable)`，且**不许**因此变静默。
+     *
+     * 这条线程上抛的唯一已知路径是 `terminate` 末尾的 `Thread{}.start()`（OOM，见 `destroyActive`
+     * 的 KDoc 自述）—— 但后果不是"这次超时没杀掉"，而是整个 App 消失。
+     *
+     * ## 反面断言为什么必须同时存在
+     *
+     * "加个 catch 让它不崩"最容易的错解是 `catch (_: Throwable) { }` —— 于是"超时判定了、但终止没
+     * 走完"这条事实消失，上层只看到 `TIMEOUT_EXIT_CODE`，日志里什么都没有。所以除了要求
+     * `catch (t: Throwable)`，还要求 catch 体里既有 appendQuietly、又引用了 TIMEOUT_EXIT_CODE
+     * （"结论不变"必须写在诊断里，否则读者会以为终止成功了）。
+     */
+    @Test
+    fun watchdogGuardsThrowableButDoesNotGoSilent() {
+        val text = executor.readText()
+        val from = text.indexOf("\"[proot] timeout after")
+        val to = text.indexOf("name = \"dsh-proot-watchdog\"", from)
+        assertTrue("看门狗切片未命中（源码结构变了？）", from >= 0 && to > from)
+        val body = text.substring(from, to)
+
+        assertTrue(
+            "★ T-40：看门狗里 terminate(active) 必须被 catch (t: Throwable) 兜住" +
+                "（OOM 是预期抛点，catch Exception 接不住）",
+            Regex("""catch \(t: Throwable\)""").containsMatchIn(body)
+        )
+        // 取 catch 体本身再断言内容：不用"catch 之后 N 个字符内"的窗口 —— 这里最需要防的
+        // 恰恰是"catch 体是空的"，而窗口式断言会被**紧跟其后的注释**（本文件的注释规范就是
+        // 引用代码原文）满足，等于假绿。花括号配对没有这个漏洞。
+        val catchAt = body.indexOf("catch (t: Throwable)")
+        val open = body.indexOf('{', catchAt)
+        val catchBody = braceBody(body, open)
+            ?: throw AssertionError("catch (t: Throwable) 的括号不配对（源码被改坏了？）")
+        // ★ 只认**代码行**：本文件的注释规范就是引用代码原文（`[TIMEOUT_EXIT_CODE]` 那类引用
+        //   会出现在 KDoc 里）。实测过：只用 `catchBody.contains(...)` 时，把 catch 体掏空
+        //   只剩注释，本条仍然绿 —— 那正是"加了 catch 让它不崩、然后什么都不记"这个错解。
+        val catchCode = codeLines(catchBody).joinToString("\n")
+        assertTrue(
+            "★ T-40（反面）：兜住之后必须留痕 —— catch 体（代码行，不含注释）里要有 appendQuietly(；" +
+                "实际体：${catchBody.trim()}",
+            catchCode.contains("appendQuietly(")
+        )
+        assertTrue(
+            "★ T-40（反面）：诊断必须声明超时结论不变（代码里引用 TIMEOUT_EXIT_CODE），" +
+                "否则读者会以为终止成功了、实际只发出首个信号；实际体：${catchBody.trim()}",
+            catchCode.contains("TIMEOUT_EXIT_CODE")
+        )
+        // 中断语义不许被 Throwable 那条顺手吞掉（R49 C-2 的规范）
+        assertTrue(
+            "★ R49 C-2 不倒退：InterruptedException 的专门 catch 必须仍在（恢复标志）",
+            Regex("""catch \(_: InterruptedException\)[\s\S]{0,400}?Thread\.currentThread\(\)\.interrupt\(\)""")
+                .containsMatchIn(body)
+        )
+    }
+
+    /**
+     * `ProotRunner.start` 必须在 `.start()` 之后立刻关掉子进程 stdin —— 与 `run()` 的 BL-001 对齐。
+     *
+     * ## 实测依据（不是推理）
+     *
+     * JDK `ProcessBuilder` 实测（子进程 `sh -c 'read line; echo CHILD_READ_RC=$?; exit 7'`）：
+     * 不关写端 ⇒ 3 秒 waitFor 超时、子进程**仍阻塞在 read**、被 destroyForcibly 收掉；
+     * `close()` 之后 ⇒ 子进程当轮读到 EOF（`CHILD_READ_RC=1`）并正常退出（实测约 1.4 s，
+     * 含 JVM 冷启动与该 shell 的启动开销 —— 关键差别是"永不返回"变"会返回"，不是那几百毫秒）。
+     * rootfs 内的 `start-dsh.sh` 把 node 的 stdout/stderr 都重定向进日志文件、stdin 继承 proot
+     * （即本进程从不关闭的那条管道）；同仓库 `setup-node-dsh.sh` 的注释记着同一形态的代价：
+     * "waits for stdin that never comes，整条安装挂住直到 30 分钟看门狗来杀"。
+     * 复验那两句：`grep -n "node --expose-internals" FCL/src/main/assets/dsh/scripts/start-dsh.sh`
+     * （只看得到 `>\"$LOGFILE\" 2>&1`，没有 `0<`）、`grep -n "stdin that never comes" FCL/src/main/assets/dsh/scripts/setup-node-dsh.sh`、
+     * `grep -n "INSTALL_TIMEOUT_MS = " FCL/src/main/java/com/dsh/core/DshInstaller.kt`（30 分钟）。
+     *
+     * 变异验证：删掉 `runCatching { process.outputStream.close() }` 那一行（或把它换成空的
+     * `runCatching { }`）⇒ 本条变红（实测两种都红）。
+     */
+    @Test
+    fun prootRunnerStartClosesChildStdin() {
+        val text = executor.readText()
+        val from = text.indexOf("fun start(")
+        val to = text.indexOf("return handle", from)
+        assertTrue("ProotRunner.start 切片未命中（源码结构变了？）", from >= 0 && to > from)
+        val body = text.substring(from, to)
+
+        val started = body.indexOf("spec.toProcessBuilder().start()")
+        // 只认代码行：这段 KDoc/注释里**引用**了 `runCatching { p.outputStream.close() }`（BL-001），
+        // 连注释一起找的话，把真正那行删掉本条仍然绿（实测踩到过一次）。
+        val code = codeLines(body).joinToString("\n")
+        val closed = code.indexOf("outputStream.close()")
+        assertTrue("前置：应先有 spec.toProcessBuilder().start()", started >= 0)
+        assertTrue(
+            "★ T-40：ProotRunner.start 必须关掉子进程 stdin（`run()` 的 BL-001 早就这么做了）；" +
+                "代码行里找不到 outputStream.close()",
+            closed >= 0
+        )
+        assertTrue(
+            "★ T-40：close 必须在 start 之后才写（顺序反了拿不到流）；" +
+                "代码行顺序：start@$started close@$closed",
+            body.substring(started).let { tail -> codeLines(tail).joinToString("\n").contains("outputStream.close()") }
+        )
+        assertTrue(
+            "★ T-40：close 必须自己兜住异常（启动路径的唯一职责是把进程起来，" +
+                "关写端失败不该让上层误判成「proot 启动失败」）",
+            Regex("""runCatching \{ process\.outputStream\.close\(\) \}""").containsMatchIn(code)
+        )
+        // close 失败那行诊断也必须走守门发射器（否则"为失败加的诊断"本身成了新的抛点）。
+        // ⚠️ 切片只取 start() 的**前置段**（start → scope.launch）：再往后是读循环，
+        //    那里的 `runCatching { DshLogBus.append(...) }` 是被守着的（onExit 回调失败），
+        //    用"整个 start() 里不许有裸 append"去判会把它误判成缺陷（实测踩到过一次假红）。
+        val launchAt = body.indexOf("scope.launch(")
+        assertTrue("前置：start() 里应有 scope.launch( 起读循环", launchAt > 0)
+        val prelude = codeLines(body.substring(started, launchAt)).joinToString("\n")
+        assertEquals(
+            "★ T-40：start() 启动段里不许出现裸 DshLogBus.append（诊断必须走 appendQuietly）；" +
+                "实测：${prelude.lines().filter { it.contains("DshLogBus.append(") }.map { it.trim() }}",
+            0, prelude.lines().count { it.contains("DshLogBus.append(") }
+        )
+        assertTrue(
+            "★ T-40：start 里关写端失败的诊断必须真的还在（ProotProcessExecutor.appendQuietly）",
+            prelude.contains("ProotProcessExecutor.appendQuietly(")
+        )
+    }
+
+    /**
+     * 运行时：`appendQuietly` 必须真的**写进**日志总线（而不是一个"包了 runCatching 的空动作"）。
+     *
+     * 这是本组里唯一有运行时判别力的断言 —— 收口的代价是把日志藏进一个 helper，而 helper 里
+     * 漏掉 `DshLogBus.append(line)` 时所有源码文本断言都会照样通过。
+     */
+    @Test
+    fun appendQuietlyStillLandsInTheLogBus() {
+        val token = "dsh-t40-appendquietly-" + System.nanoTime()
+        ProotProcessExecutor.appendQuietly("[proot] $token")
+        val all = com.dsh.core.DshLogBus.export()
+        assertTrue(
+            "★ T-40：appendQuietly 必须真的往总线追加（空实现会让所有诊断一起消失）；" +
+                "日志尾部：${all.lines().takeLast(3)}",
+            all.contains(token)
+        )
+    }
+
     // ===== 辅助 ============================================================
+
+    private val executor by lazy { mainSourceFile("core/ProotProcessExecutor.kt") }
+
+    /**
+     * 去掉注释行后的代码行。
+     *
+     * 为什么必须过滤：本文件的 KDoc 里**大量引用**被修掉的代码原文（这是本仓库的注释规范，
+     * 便于后来者看到"缺陷长什么样"）。连注释一起扫会把文档当成缺陷，实测在其他轮次已踩过
+     * 一次假红（见 `R49ProotExecFixTest.pidPreResolveIsNotBareRunCatching` 的说明）。
+     */
+    private fun codeLines(block: String): List<String> = block.lines().filter { line ->
+        val t = line.trimStart()
+        !(t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") || t.startsWith("*/"))
+    }
+
+    /** 从 `{` 的下标开始做花括号配对，返回**体内**文本；不配对返回 null（口径同 R49ProotExecFixTest）。 */
+    private fun braceBody(text: String, openBraceIndex: Int): String? {
+        var depth = 0
+        for (i in openBraceIndex until text.length) {
+            when (text[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return text.substring(openBraceIndex + 1, i)
+                }
+            }
+        }
+        return null
+    }
 
     private fun mainSourceFile(rel: String): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
