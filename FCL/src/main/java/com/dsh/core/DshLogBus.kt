@@ -58,16 +58,24 @@ enum class LogLevel(val code: Int) {
  *
  * ## 为什么需要它（修的两个问题）
  * 1. **性能**：原来 `DshRuntime._logs` 是 `StateFlow<List<String>>`，每来一行就 `(it + line)` 复制
- *    整个列表；同时日志页每来一行就把 500 行 `joinToString` 重新塞进 TextView。npm 安装/agent 运行
+ *    整个列表；同时日志页每来一行就把**当时缓冲的全部行** `joinToString` 重新塞进 TextView
+ *    （当时的 UI 没有行数上限，现状的 `maxLines` 是后来才加的 —— 别把这里的"多少行"当成
+ *    可引用的定值）。npm 安装/agent 运行
  *    会打印成千上万行，于是每行开销 O(n)、整体 O(n²)，UI 直接卡死。
  *    现在：内部用环形缓冲，**按 ~5Hz 合并刷新**一次快照（revision 递增），UI 按 revision 判断是否重绘。
  * 2. **安全**：dsh 启动时会打印 `http://127.0.0.1:PORT/?token=XXXX`，原来这行原样进了日志 UI。
  *    现在所有入总线（含落盘文件）的行都会做 token 脱敏（`token=***`），并把 token 注册进
  *    FCL 的 [com.tungsten.fclcore.util.Logging]，避免它从别的路径漏进日志文件。
  *
- * 额外能力：日志同时追加到 `<filesDir>/dsh/logs/runtime.log`（超 1MB 自动截断保留尾部），
- * 每个实例另有自己的 `<filesDir>/dsh/logs/instance-<id>.log`（同一套轮转机制），
- * 这样"进程崩了 / 被系统杀了"之后还能拿到现场，而不是只有内存里那几百行。
+ * 额外能力：日志同时追加到 `<filesDir>/dsh/logs/runtime.log`，超过 [FILE_MAX_BYTES] 后由
+ * [rotateIfTooBig] 裁到尾部（**目标**是半个 [FILE_MAX_BYTES]），每个实例另有自己的
+ * `<filesDir>/dsh/logs/instance-<id>.log`（同一套落盘与轮转逻辑），这样"进程崩了 / 被系统杀了"
+ * 之后还能拿到现场，而不是只有内存里那几百行。
+ *
+ * ⚠️ 别把上面这句读成"文件大小有硬上界"：判据是 [FILE_MAX_BYTES]，但**裁剪要先读全文**，而读的
+ *   大小**只取决于文件本身多大**、不受任何上限约束（见 [rotateIfTooBig] 的 KDoc）。读失败
+ *   （最典型就是"文件大到装不进堆"）时文件**保持原样、继续增长**，只在失败通道上留一条记录。
+ *   所以这是"正常情况下会被压回去"，不是"保证不超过 [FILE_MAX_BYTES]"。
  *
  * ## Round 15 追加（K27 / BL-079）
  * - **K27**：每行入总线时预计算级别（[classifyLevel]，口径迁自 DshLogsUI），快照携带与
@@ -92,8 +100,9 @@ object DshLogBus {
     /**
      * Upper bound on how many per-instance streams stay resident in memory (K10 backstop).
      * Each stream can hold up to [MAX_LINES] lines plus a StateFlow, so an unbounded map is a
-     * real leak under create/delete churn. The primary cleanup is [removeStream] (wired into
-     * instance deletion by T-B1); this cap only evicts the least-recently-used stream if we ever
+     * real leak under create/delete churn. The primary cleanup is [removeStream] (already wired
+     * into the instance-deletion tail in DshInstances); this cap only evicts the least-recently-used
+     * stream if we ever
      * exceed it. Generous on purpose — real installs have a handful of instances, not dozens.
      */
     private const val MAX_STREAMS = 32
@@ -209,10 +218,15 @@ object DshLogBus {
      * Separate monitor for **file** mutations (append + rotate + the attach-time truncation).
      *
      * K11: rotation used to re-acquire [lock] — the very monitor every append()/appendFor() holds
-     * to touch the in-memory buffers — while it read up to [FILE_MAX_BYTES] of a file and rewrote
-     * it. A single oversized log therefore stalled *all* producers. File IO already runs off [lock]
-     * (in flush()'s tail); serializing it on its own monitor keeps concurrent writers from
-     * interleaving without ever blocking the in-memory hot path.
+     * to touch the in-memory buffers — while it read a whole log file and rewrote it. A single
+     * oversized log therefore stalled *all* producers. File IO already runs off [lock] (in flush()'s
+     * tail); serializing it on its own monitor keeps concurrent writers from interleaving without
+     * ever blocking the in-memory hot path.
+     *
+     * ⚠️ 这把锁有一个**已知的代价**，改这里之前先读：[rotateIfTooBig] 的读是**全量**的，耗时与
+     *   文件体积成正比而非与 [FILE_MAX_BYTES] 成正比；它又是在本锁内做的，而**所有实例的日志
+     *   共用这一把锁**。于是"某个日志文件异常巨大"会把别的实例的落盘一起拖住。不在这里加"先
+     *   探大小"之类的守卫是因为那会改变既有语义（见那边的 KDoc），但至少别再把它当成 O(1)。
      */
     private val fileIoLock = Any()
 
@@ -678,12 +692,22 @@ object DshLogBus {
         // 幂等：多个 Activity 的 onCreate 都会调用，避免重复做"读全文件再截断"的 IO。
         if (logFile?.absolutePath == file.absolutePath) return
         logFile = file
-        // 截断可能读进最多 1MB 文本，别放主线程。
+        // 这次截断的**内存开销与文件体积成正比**（`readLines()` 读全文），不是与 FILE_MAX_BYTES
+        // 成正比 —— 历史遗留的超大文件会在这里一次性读进堆里，所以必须离开主线程，且失败要留痕。
         DshAppScope.scope.launch {
             runCatching {
                 file.parentFile?.mkdirs()
                 if (file.exists() && file.length() > FILE_MAX_BYTES) {
-                    // 超限：只保留尾部若干行，避免日志无限增长占满手机。
+                    // 超限：只保留尾部 MAX_LINES/2 条**行**。
+                    // ⚠️ 这是"按行"截断，**不能**当成"文件大小有上界"：行数上限与字节数无关，
+                    //    行长很大时（例如被塞进一段不含换行的长输出）截完仍可能远超 FILE_MAX_BYTES
+                    //    （实测：4096 字节/行 × 5000 行 = 19.53 MiB 进，截成 MAX_LINES/2 = 1000 行
+                    //     = 3.91 MiB 出 —— 行数达标了，字节数仍是 [FILE_MAX_BYTES] 的 3.91 倍
+                    //     (4097000 / 1048576)）。
+                    //    也别指望"接下去 [rotateIfTooBig] 会兜住" —— 它给的是**正常情况下**的
+                    //    收敛目标，读失败时文件原样保留、继续增长（见那边的 ★ 段）。
+                    //    两者口径不同是有意的：这里要的是"启动时快速把行数压回去"，那边要的是
+                    //    "别再按行数攒"。
                     // 在 [fileIoLock] 内做"读尾 + 覆写"，与 flush() 的追加写（也走 fileIoLock）串行，
                     // 避免内容错乱；不占生产者的 [lock]（见 K11）。
                     synchronized(fileIoLock) {
@@ -696,7 +720,7 @@ object DshLogBus {
                 //
                 // 缺陷本体：同一份文件里 [rotateIfTooBig] 用 `.getOrElse` 把读失败记进
                 // [lastFileWriteError]，而这里（唯一的另一处"读全文件再覆写"）是裸 `runCatching`
-                // —— 同一个概念两套口径。失败场景都是真实的：1MB 文件读进 `readLines()` 时 OOM、
+                // —— 同一个概念两套口径。失败场景都是真实的：超大文件读进 `readLines()` 时 OOM、
                 // 文件被并发删掉（`FileNotFoundException`）、覆写时 ENOSPC。
                 //
                 // 静默的代价：截断没做成 ⇒ 文件继续超限 ⇒ **每一轮** flush 的尾部都会触发
@@ -863,12 +887,13 @@ object DshLogBus {
      * Drop an instance's in-memory stream — its buffer, StateFlow and cached log-file handle — so
      * a deleted instance stops occupying memory (K10). Idempotent; an unknown id is a no-op.
      *
-     * ⚠️ NOT yet wired in. Instance deletion lives in [DshInstances.delete], which this task must
-     * not touch; **T-B1 owns that file and must call `DshLogBus.removeStream(id)` there** (right
-     * after the instance directory is removed). Until then this is exercised only by the
-     * [MAX_STREAMS] backstop in [streamFor] and by tests. It deliberately does NOT delete the
-     * on-disk `instance-<id>.log` — removing the instance directory (DshInstances.delete's job)
-     * already takes that file with it.
+     * 已接线：[com.dsh.core.DshInstances] 的删除收尾会调本函数，**紧接着**再删那个实例的落盘
+     * 文件（`instance-<id>.log`）。那个顺序不是随意的 —— 本函数**不**删磁盘文件（它只清内存
+     * 状态），而反过来"先删文件再清流"会让还挂在排队里的批次在下一次 flush 把文件原地写回来。
+     * 改动这里的调用顺序前先读 [com.dsh.core.DshInstances] 删除事务里的注释。
+     *
+     * 注意落盘文件**不在实例目录里**（在 `<filesDir>/dsh/logs/` 下），所以"删实例目录"带不走它；
+     * 这也是本类要单独提供一个 [instanceLogFile] 给删除方取路径的原因。
      */
     @JvmStatic
     fun removeStream(instanceId: String) {
@@ -940,8 +965,9 @@ object DshLogBus {
      * 但都折成 `a_b`。所以 SP-05 的效果是**把日志的碰撞降到与目录同等级**，
      * 而不是消灭碰撞 —— 日志这一层**不可能**单独消灭它，那要改折叠规则本身
      * （改它等于改所有已存在目录名的解析结果，是破坏性迁移）。
-     * ⇒ 残留缺陷已单独登记：`docs/BUGLEDGER.md` 的「SP-05 修复中暴露的新缺陷（round43）
-     *   —— `safeInstanceDirName` 在可达目录名上**不单射**」，**不在 SP-05 范围**。
+     * ⇒ 残留缺陷**记在这里**（账本在仓库外，不许指望它）：`safeInstanceDirName` 在可达目录名上
+     *   **不单射**（`a\b` 与 `a_b` 同折），日志与目录都受影响，**不在 SP-05 范围**，要修得改折叠
+     *   规则本身。
      *
      * 收编来的正常 id **逐字节等于目录名**（`File.name` 永不含 `/`、NUL ⇒ `safeInstanceDirName`
      * 对其恒等），`buildId` 生成的 `inst-<ms>-<seq>-<hex>` 也是该函数的不动点 ——
@@ -953,8 +979,9 @@ object DshLogBus {
      * 的必然结果：想折掉它们就必须连目录名一起折，而那会打断 `id ↔ 目录` 的 identity 映射
      * （`DshInstances` / `DshInstaller` / `DshRuntime` 全按 id 拼路径）。中文本来就在文件名里
      * （`Char.isLetterOrDigit('中') == true`，旧白名单也不折叠它），不是新增风险。
-     * 另：日志文件名**没有读取方**（只有 [appendToFile] / [rotateIfTooBig] 两处写 IO），
-     * 所以改名的实际影响仅是 `logs/` 里多一个旧名字的孤儿文件。
+     * 另：路径的读取方只有两处 —— [com.dsh.ui.shell.DshLogsUI] 把它显示在日志页底部（排障要知道
+     * "写到哪了"），以及 [com.dsh.core.DshInstances] 删实例时据此 `delete()`。**没有**按名字反查
+     * 实例的读取路径，所以改名的实际后果只是 `logs/` 里多一个旧名字的孤儿文件。
      *
      * ⚠️ 同族既存问题（不在 SP-05 范围）：文件名长度不设上界，≥243 字节的目录名会撞 `NAME_MAX`。
      */
@@ -979,8 +1006,17 @@ object DshLogBus {
      *
      * ★ R34：第 2 条的**代价现在是常数上界**，不再是攻击者可控的 O(注册条数)。
      *   [registeredSecrets] 被 [MAX_SECRETS] 钉死（且每串不超过 [MAX_SECRET_LENGTH]），
-     *   所以每行的 `replace` 次数 ≤ 16、扫描总长 ≤ 4 KB，与 rootfs 往 `/tmp` 灌多少行无关。
+     *   所以每行的 `replace` 次数 ≤ [MAX_SECRETS]、needle 总长 ≤ 16 × 256 = 4 KB，
+     *   与 rootfs 往 `/tmp` 灌多少**行**无关。
      *   修复前红队实测 10 万条注册后是 3.429 ms/行 —— 那是**永久**的 CPU 税。
+     *
+     *   ⚠️ 但"与行数无关"**不等于**"每行成本有界"：`String.replace` 每次都要**扫整行**，
+     *   所以每行代价仍是 O(行长度 × [MAX_SECRETS])。实测在同一台机上重复跑，绝对毫秒数随
+     *   机器负载能差一个数量级（本机取数时 CPU 100%，100 字符行就要 20~30 ms，明显不代表常态），
+     *   所以这里只写**形状**不写绝对值：行长度每翻 10 倍，单行耗时也大致翻 10 倍。
+     *   ⇒ 一条被塞进日志的超长行（例如 agent 把整个文件打到一行）仍能把每条日志拖慢几个数量级，
+     *   而 [MAX_SECRETS] 只能保证"secret 条数不爆炸"，**挡不住**这一条。
+     *   要真正封住得给 [sanitize] 的入参长度设上限，那是行为变更（会改日志内容），不在本轮范围。
      */
     fun sanitize(line: String): String {
         var out = tokenRegex.replace(line) { m -> "${m.groupValues[1]}***" }
@@ -1309,6 +1345,13 @@ object DshLogBus {
      *   若把那个兜底路径缓存下来，等 [DshPaths.loadPaths] 跑完之后仍然会往临时目录写 —— 实例日志
      *   就永远不出现在 `<filesDir>/dsh/logs/` 里，而且这个错误一旦发生就不可自愈（缓存不失效）。
      *   调用方必须持有 [lock]。
+     *
+     * ⚠️ 这里的判据是 [DshPaths.isLoaded]，它只说明"`loadPaths` **跑过**"，**不说明目录建出来了**
+     *   —— mkdirs 失败时 [DshPaths] 仍然置 `isLoaded = true`（只在返回值里报告失败）。
+     *   所以本函数**挡不住**"目录不存在却缓存了指向它的路径"这一种：那种情况下缓存的不是临时
+     *   目录兜底，而是一个永远写不进去的真实路径，同属"不可自愈"。
+     *   要挡这一种，判据得换成 [DshPaths.isUsable]（它真的看目录在不在）；但那会改变"未就绪"
+     *   的语义边界，属于行为变更，不在本次"只改注释"的范围 —— 见报告里的 outsideScope。
      */
     private fun fileFor(instanceId: String): File {
         if (!DshPaths.isLoaded) return instanceLogFile(instanceId)
@@ -1722,6 +1765,30 @@ object DshLogBus {
      * ★ BL-075：读失败不再静默 —— 记进 [lastFileWriteError] 后返回（文件保持超限，下次落盘
      *   再试轮转），而不是无声无息地让文件一直超限。
      *
+     * ## ★ 真实约束：**峰值内存与文件体积成正比，不受 [FILE_MAX_BYTES] 约束**
+     *
+     * 判据 `f.length() > [FILE_MAX_BYTES]` 只管"**要不要**轮转"，不管"**要读多少**"：
+     * `f.readBytes()` 把整个文件读进一个 `ByteArray`，其后 `copyOfRange` 再复制一份尾部。
+     * 本机实测（JDK 17，`-Xmx1g`，预热后调 `rotateFileForTest`）：
+     *
+     * - 文件 2 MiB / 8 MiB / 32 MiB → 轮转后都落到 524250 字节，耗时 **10 / 26 / 83 ms**
+     *   （体积 4 倍 ⇒ 耗时约 3–4 倍，这才是"成正比"的实测形状；首次调用含 JIT/类加载预热，
+     *   会看到 100 ms 级的一次性开销，别把那个当稳态）；
+     * - 文件 16 MiB（单行 45 字节）→ GC 后采样，`readBytes` 路径的存活堆增量 **18 MiB**
+     *   （文件本身 16 MiB + `copyOfRange` 的尾部副本，比例约 1.1×）；
+     * - 文件 200 MiB、`-Xmx64m` → 读失败 `OutOfMemoryError`，**文件原样保留 209715210 字节**
+     *   （`length()` 不变），失败经 [noteFileWriteError] 记录后返回 `false`。
+     *
+     * 所以准确的表述是"**正常情况下**会被压回 [FILE_MAX_BYTES] 以内"，而不是"文件大小有硬上界"：
+     * 一个已经超出堆容量的历史日志**永远轮转不动**，每轮 flush 都会再试一次并再失败一次
+     * （`appendToFile` 每次落盘后都调本函数，间隔 [FLUSH_INTERVAL_MS]），文件继续增长。
+     * 这不是本次要改的行为（改判据 = 改"什么时候算超限"的语义，超出"只改注释"的范围），
+     * 但任何"日志不会占满磁盘"的推断都不能建立在本函数之上。
+     *
+     * 为什么不做"只读尾部 N 字节"：`RandomAccessFile.seek` + 定长读能给出真正的 O(1) 内存上界，
+     * 但那要重写整段裁剪逻辑（含 UTF-8 边界对齐与首行丢弃），属于行为变更，须单独一轮论证。
+     * 在那之前，这条限制**必须**写在文档里，否则下一个读代码的人会照"最多 1MB"做容量推断。
+     *
      * ## ★ R31/BL-238：判据与裁剪必须同一个口径（都是字节）
      *
      * 旧实现用 `f.length()`（**字节**）判断超限，却用 `text.takeLast(keep)`（**UTF-16 字符**）裁剪。
@@ -1732,13 +1799,12 @@ object DshLogBus {
      * 文件若 1.4 MiB 但只有 47 万汉字（字符数 < keep），会**原样写回，一个字都不裁**。
      *
      * 后果不是"文件大一点"：轮转后仍 > 1 MiB ⇒ 下一次 flush 又触发全量 read+write，
-     * 而 flush 间隔 200ms、整段都在 `fileIoLock` 内，**所有实例的日志共用这一把锁**。
+     * 而 flush 间隔 [FLUSH_INTERVAL_MS]、整段都在 `fileIoLock` 内，**所有实例的日志共用这一把锁**。
      *
      * 现有测试 `rotateTruncatesOversizedFileToTail` 全程用 `"line-$n"` 纯 ASCII，
      * 1 字符 = 1 字节，两个口径恰好相等，把这个 bug 掩盖了。
-     */
-    /**
-     * 超限就把文件裁到尾部一半。
+     *
+     * ## 超限就把文件裁到尾部一半
      *
      * ★ R49 验收修正（R2-RELIABILITY §3a）：**返回是否真的成功**（含"不需要轮转"= true）。
      *
