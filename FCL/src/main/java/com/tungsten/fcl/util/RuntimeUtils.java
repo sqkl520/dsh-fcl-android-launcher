@@ -270,8 +270,8 @@ public class RuntimeUtils {
      * 只能靠读代码判断）。
      *
      * 语义：
-     * - 成功：dest 内容 == is 的全部内容，且目录下不留 `<dest>.tmp`。
-     * - 失败：`<dest>.tmp` 被删除，dest **要么保持原样（调用前就已存在时）要么不存在**，
+     * - 成功：dest 内容 == is 的全部内容，且目录下不留 {@code <dest>.tmp}。
+     * - 失败：{@code <dest>.tmp} 被删除，dest **要么保持原样（调用前就已存在时）要么不存在**，
      *   异常原样抛出（调用方链路上 `copyAssets`/`install` 都声明 `throws IOException`）。
      *
      * 流的所有权：{@code is} 由本方法关闭（try-with-resources），{@code dest} 的输出流同理。
