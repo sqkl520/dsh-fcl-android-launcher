@@ -70,7 +70,6 @@ import java.util.concurrent.atomic.AtomicReference
  * 本用例只在需要时用，ghost 用例甚至不需要它（见 T2 的注释）。
  */
 class R41DeleteTransactionTest {
-
     // --- T1：提交之后、收尾未完那一段必须仍被挡住（缺陷本体） ------------------
 
     /**
@@ -137,18 +136,21 @@ class R41DeleteTransactionTest {
             assertEquals(
                 "前置：第二次调用必须发生在「已提交、已上报、但闸门未释放」的缺陷窗口里" +
                     "（否则本用例没打到缺陷，sawWindow=${sawWindow.get()}）",
-                true, sawWindow.get()
+                true,
+                sawWindow.get()
             )
             assertEquals(
                 "★ 证伪条件：窗口内的第二次 delete() 必须被拒绝（HEAD 上会是 true）",
-                false, secondAccepted.get()
+                false,
+                secondAccepted.get()
             )
             assertEquals("第二次回调必须给 false（本次没有执行删除）", false, secondCb.get())
 
             val rows = DshTasks.finished.value.filter { it.id == DshTasks.deleteTaskId(id) }
             assertEquals(
                 "★ 任务区只允许**一条** delete:$id 终态行（实际 ${rows.size} 条：${rows.map { it.stage }}）",
-                1, rows.size
+                1,
+                rows.size
             )
             assertTrue("deleting 最终必须为空", DshInstances.deleting.value.isEmpty())
         }
@@ -195,7 +197,8 @@ class R41DeleteTransactionTest {
             val rows = DshTasks.finished.value.filter { it.id == DshTasks.deleteTaskId(id) }
             assertEquals(
                 "★ 任务区只允许**一条** delete:$id 终态行（实际 ${rows.size} 条：${rows.map { it.stage }}）",
-                1, rows.size
+                1,
+                rows.size
             )
             assertTrue("deleting 最终必须为空", DshInstances.deleting.value.isEmpty())
         }
@@ -290,7 +293,9 @@ class R41DeleteTransactionTest {
             assertNotNull("前置：实例应在内存里", DshInstances.byId(id))
             assertTrue("前置：应能先移走清单文件（让写盘能成功，走到收尾那一段）", File(root, "instances.json").delete())
 
-            val callbackCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            val callbackCalls =
+                java.util.concurrent.atomic
+                    .AtomicInteger(0)
             assertTrue(
                 "第一次 delete 应受理",
                 DshInstances.delete(id) {
@@ -307,7 +312,8 @@ class R41DeleteTransactionTest {
             //   这里显式轮询回调计数，把"等"和"断言"分开。
             var waited = 0L
             while (callbackCalls.get() == 0 && waited < 30_000) {
-                Thread.sleep(5); waited += 5
+                Thread.sleep(5)
+                waited += 5
             }
             assertEquals("前置：回调必须恰好被调用一次（否则本用例是空转）", 1, callbackCalls.get())
             assertTrue(
@@ -341,11 +347,18 @@ class R41DeleteTransactionTest {
         File(root, "instances").let { assertTrue("应能建出 instances 目录", it.isDirectory || it.mkdirs()) }
         val dir = File(root, "instances/$id")
         assertTrue("应能建出实例目录", dir.isDirectory || dir.mkdirs())
-        val inst = DshInstance(
-            id = id, name = "SP-04 重建的实例", dshVersion = "0.1.6", profile = "web",
-            port = 0, model = DshInstance.MODEL_FLASH, createdAt = 1, updatedAt = 2,
-            state = DshInstance.State.READY
-        )
+        val inst =
+            DshInstance(
+                id = id,
+                name = "SP-04 重建的实例",
+                dshVersion = "0.1.6",
+                profile = "web",
+                port = 0,
+                model = DshInstance.MODEL_FLASH,
+                createdAt = 1,
+                updatedAt = 2,
+                state = DshInstance.State.READY
+            )
         memoryFlow().update { list -> if (list.any { it.id == id }) list else list + inst }
         return DshInstances.byId(id)
     }
@@ -387,9 +400,10 @@ class R41DeleteTransactionTest {
         assertTrue("★ delete() 的协程体必须包 finally（闸门/`_deleting` 的唯一兜底释放点）", finallyAt > tryAt)
 
         // finally 块本身：从 `} finally {` 到它自己的 `}`（12 空格缩进那一行）。
-        val finallyEnd = body.indexOf("\n            }\n", finallyAt).let {
-            if (it < 0) body.length else it
-        }
+        val finallyEnd =
+            body.indexOf("\n            }\n", finallyAt).let {
+                if (it < 0) body.length else it
+            }
         val finallyBody = body.substring(finallyAt, finallyEnd)
         assertTrue(
             "★ finally 里必须调 endDeleteTransaction(id) —— 这是闸门的唯一释放点",
@@ -401,7 +415,8 @@ class R41DeleteTransactionTest {
         )
         assertEquals(
             "★ 释放点只允许一处：一处占闸（beginDeleteTransaction）+ 一处放闸，防止有人在各出口又塞一处",
-            1, text.split("endDeleteTransaction(id)").size - 1
+            1,
+            text.split("endDeleteTransaction(id)").size - 1
         )
     }
 
@@ -518,10 +533,12 @@ class R41DeleteTransactionTest {
      * 收尾必须复原 —— `DshPaths` 是进程级单例，漏了会把**后面**的用例带红。
      */
     private fun setUpPaths(root: File) {
-        savedPaths = DshPaths::class.java.declaredFields.associateWith { f ->
-            f.isAccessible = true
-            runCatching { f.get(DshPaths) }.getOrNull()
-        }
+        savedPaths =
+            DshPaths::class.java.declaredFields.associateWith { f ->
+                f.isAccessible = true
+                runCatching { f.get(DshPaths) }.getOrNull()
+            }
+
         fun set(name: String, value: Any) {
             val f = DshPaths::class.java.getDeclaredField(name)
             f.isAccessible = true
@@ -565,9 +582,10 @@ class R41DeleteTransactionTest {
     /** 反射调私有方法（变异验证/直接观察闸门状态时用；正常断言走公开 API）。 */
     private fun invokePrivate(method: String, vararg args: Any?): Any? {
         val types = args.map { it?.javaClass ?: Any::class.java }.toTypedArray()
-        val m = DshInstances::class.java.declaredMethods.first {
-            it.name == method && it.parameterCount == args.size
-        }
+        val m =
+            DshInstances::class.java.declaredMethods.first {
+                it.name == method && it.parameterCount == args.size
+            }
         m.isAccessible = true
         return try {
             m.invoke(DshInstances, *args)
@@ -601,7 +619,8 @@ class R41DeleteTransactionTest {
             )
             assertEquals(
                 "收尾之后 deleteInFlight 必须为空（否则该 id 永久不可再删）",
-                emptySet<String>(), deleteInFlightSet().toSet()
+                emptySet<String>(),
+                deleteInFlightSet().toSet()
             )
             // 幂等：直接调两次 endDeleteTransaction 不得抛、也不得留下东西。
             invokePrivate("endDeleteTransaction", id)
@@ -675,22 +694,26 @@ class R41DeleteTransactionTest {
                 assertEquals(
                     "前置：中止必须发生在「实例已摘出内存 + 已登记待删」的窗口里" +
                         "（否则本用例没打到 P1 那条出路）",
-                    true, sawWindow.get()
+                    true,
+                    sawWindow.get()
                 )
 
                 assertEquals(
                     "★ 证伪条件 1：中止后待删登记必须被撤销" +
                         "（残留会让该 id 在本进程内再也删不掉：实际 ${pendingDeletesMap().keys}）",
-                    emptySet<String>(), pendingDeletesMap().keys.toSet()
+                    emptySet<String>(),
+                    pendingDeletesMap().keys.toSet()
                 )
                 assertEquals(
                     "★ 证伪条件 2：实例必须按原位**回到内存**（只撤登记会让它在内存与待删表里同时消失，" +
                         "下次冷启被 adopt 成 name=id 的空壳）",
-                    listOf(id), DshInstances.instances.value.map { it.id }
+                    listOf(id),
+                    DshInstances.instances.value.map { it.id }
                 )
                 assertEquals(
                     "★ 证伪条件 3：回来的必须是**原来那一份**（名称不能被收编空壳的 name=id 顶替）",
-                    originalName, DshInstances.byId(id)?.name
+                    originalName,
+                    DshInstances.byId(id)?.name
                 )
             } finally {
                 DshInstances.deleteBeforeManifestWriteHook = null
@@ -715,7 +738,8 @@ class R41DeleteTransactionTest {
             )
             assertEquals(
                 "前置：收尾之后两张表都必须是干净的",
-                emptySet<String>(), pendingDeletesMap().keys.toSet() + deleteInFlightSet()
+                emptySet<String>(),
+                pendingDeletesMap().keys.toSet() + deleteInFlightSet()
             )
         }
     }
@@ -754,7 +778,8 @@ class R41DeleteTransactionTest {
                 assertTrue("前置：事务必须收尾", awaitTransactionGateReleased(id, 30_000))
                 assertEquals(
                     "前置：中止必须发生在「已摘内存 + 已登记待删」的窗口里（否则没打到 P1）",
-                    true, sawWindow.get()
+                    true,
+                    sawWindow.get()
                 )
             } finally {
                 DshInstances.deleteBeforeManifestWriteHook = null
@@ -772,10 +797,13 @@ class R41DeleteTransactionTest {
             }
             assertEquals(
                 "前置：内存里必须已是新名字（若这里为空，说明中止后实例没回到内存 —— 见 t6）",
-                "中止后改的新名字", DshInstances.byId(id)?.name
+                "中止后改的新名字",
+                DshInstances.byId(id)?.name
             )
-            assertTrue("前置：先移走清单文件（JVM-Windows 的 renameTo 不覆盖同名目标）",
-                File(root, "instances.json").delete())
+            assertTrue(
+                "前置：先移走清单文件（JVM-Windows 的 renameTo 不覆盖同名目标）",
+                File(root, "instances.json").delete()
+            )
             DshInstances.writeNow()
 
             val written = manifestText(root)
@@ -792,7 +820,8 @@ class R41DeleteTransactionTest {
             )
             assertEquals(
                 "★ 证伪条件：清单里该实例必须恰好一份（残留登记合并时会产生重复项）",
-                1, Regex("\"id\"\\s*:\\s*\"$id\"").findAll(written).count()
+                1,
+                Regex("\"id\"\\s*:\\s*\"$id\"").findAll(written).count()
             )
         }
     }
@@ -817,12 +846,14 @@ class R41DeleteTransactionTest {
         //   为什么必须剥：这条用例最容易的"假通过"就是把调用注释掉 —— 注释里的同一段字面量
         //   仍然会被 indexOf 找到，于是"修复被禁用"而形状钉依然绿（本轮实测过：注掉那一行后
         //   t8 仍 PASS）。剥注释让判据只认真的会执行的代码。
-        val text = src!!.readText().lineSequence()
-            .filterNot { line ->
-                val t = line.trimStart()
-                t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
-            }
-            .joinToString("\n")
+        val text =
+            src!!
+                .readText()
+                .lineSequence()
+                .filterNot { line ->
+                    val t = line.trimStart()
+                    t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
+                }.joinToString("\n")
 
         val deleteAt = text.indexOf("fun delete(id: String, onFinished: ((Boolean) -> Unit)? = null): Boolean {")
         assertTrue("必须能定位 delete() 的定义", deleteAt >= 0)
@@ -832,9 +863,10 @@ class R41DeleteTransactionTest {
 
         val finallyAt = body.indexOf("} finally {")
         assertTrue("delete() 的协程体必须有 finally（闸门与补偿的唯一兜底点）", finallyAt > 0)
-        val finallyEnd = body.indexOf("\n            }\n", finallyAt).let {
-            if (it < 0) body.length else it
-        }
+        val finallyEnd =
+            body.indexOf("\n            }\n", finallyAt).let {
+                if (it < 0) body.length else it
+            }
         val finallyBody = body.substring(finallyAt, finallyEnd)
 
         val rollbackAt = finallyBody.indexOf("rollbackDeleteIfStillPending(id")
@@ -861,7 +893,13 @@ class R41DeleteTransactionTest {
         // ⚠️ 判据是"这一行里同时出现 restoreInstanceInPlace"：调用处写成
         //   `rollbackPendingDelete(id) { restoreInstanceInPlace(...) }`，restore 在**尾随 lambda 里**
         //   —— 用裸 indexOf 比两个字符串会得出"restore 在下标更大的位置"，那是写法造成的假红。
-        val callLine = helperBody.substring(callAt).lineSequence().first() + helperBody.substring(callAt).lineSequence().drop(1).first()
+        val callLine =
+            helperBody.substring(callAt).lineSequence().first() +
+                helperBody
+                    .substring(callAt)
+                    .lineSequence()
+                    .drop(1)
+                    .first()
         assertTrue(
             "★ 补偿必须把实例放回内存（restoreInstanceInPlace）—— 只撤登记会让实例凭空消失，" +
                 "下次冷启被收养空壳。实际调用行：$callLine",
@@ -875,8 +913,8 @@ class R41DeleteTransactionTest {
         // 放闸点全文唯一（一处占闸 + 一处放闸），与 t4 同一口径。
         assertEquals(
             "★ 释放点只允许一处",
-            1, text.split("endDeleteTransaction(id)").size - 1
+            1,
+            text.split("endDeleteTransaction(id)").size - 1
         )
     }
-
 }

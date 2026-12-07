@@ -2867,8 +2867,9 @@ object DshInstances {
     private fun restoreInstanceInPlace(id: String, inst: DshInstance?, removedIndex: Int) {
         if (inst == null) return
         _instances.update { list ->
-            if (list.any { it.id == id }) list
-            else {
+            if (list.any { it.id == id }) {
+                list
+            } else {
                 val back = mutableListOf<DshInstance>()
                 var inserted = false
                 val at = removedIndex.coerceIn(0, list.size)
@@ -2906,7 +2907,7 @@ object DshInstances {
         id: String,
         inst: DshInstance?,
         removedIndex: Int,
-        wasSelected: Boolean
+        wasSelected: Boolean,
     ) {
         if (!synchronized(pendingDeleteLock) { pendingDeletes.containsKey(id) }) return
         rollbackPendingDelete(id) { restoreInstanceInPlace(id, inst, removedIndex) }
