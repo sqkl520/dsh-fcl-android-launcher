@@ -541,7 +541,72 @@ echo
 echo "== 运行时脚本自检（POSIX sh）=="
 SCRIPT_TEST="$EA/dsh-launcher-poc/scripts/test-scripts-posix.sh"
 if [ -f "$SCRIPT_TEST" ]; then
-  if sh "$SCRIPT_TEST"; then
+  # ★ 进程看门狗：脚本自检会起后台 start-dsh.sh 实例和桩 node。
+  #   正常情况下 test-scripts-posix.sh 自己会收干净（stop_instance + EXIT trap），
+  #   但一旦它被 Ctrl-C / 超时 / 中途断言失败打断，后台实例会变成孤儿无限留着——
+  #   实测在这台机器上堆到 466 个 start-dsh.sh + 415 个桩 node + 247 个 sleep，
+  #   全机 1678 个进程，把 `ps -ef` 拖到 120 秒超时、整机变慢十几倍。
+  #
+  # ★ 为什么用 pid 登记文件而不是 `ps | grep 命令行`：
+  #   本机是 MSYS/Git-Bash，`ps -eo args=` **看不到** Windows 侧进程的完整命令行——
+  #   实测对 `exec -a "start-dsh.sh ..." sleep 600` 起的进程只显示 `/usr/bin/sleep`，
+  #   grep `start-dsh.sh` 恒为空（而 PowerShell 的 CommandLine 能看到）。
+  #   所以"按命令行特征杀"在 MSYS 下是**无效代码**，只能靠自检脚本自己登记 pid。
+  #   登记文件由 test-scripts-posix.sh 的 track_bg 写；本脚本只负责"跑完还剩下谁"。
+  SELFPIDS="$PRIV/selfcheck.pids"
+  : > "$SELFPIDS" 2>/dev/null || true
+  ( SELFCHECK_PIDFILE="$SELFPIDS" sh "$SCRIPT_TEST"; echo "$?" > "$PRIV/selfcheck.rc" )
+  SRC_RC=$(cat "$PRIV/selfcheck.rc" 2>/dev/null || echo 99)
+  case "$SRC_RC" in ''|*[!0-9]*) SRC_RC=99 ;; esac
+
+  if [ -s "$SELFPIDS" ]; then
+    REAPED=0
+    NOTOURS=0
+    SANDBOX_LEFT=""
+    while read -r _kind _val; do
+      case "${_kind:-}" in
+        sandbox) SANDBOX_LEFT="${_val:-}"; continue ;;
+        pid) : ;;
+        *) continue ;;
+      esac
+      _spid="${_val:-}"
+      case "$_spid" in ''|*[!0-9]*) continue ;; esac
+      # 只处理还活着的；`kill -0` 对不存在的 pid 返回非 0
+      kill -0 "$_spid" 2>/dev/null || continue
+      # 二次确认：/proc 里能查到 cmdline 时核对一下，避免 pid 复用误杀别人的进程。
+      # 查不到（MSYS 下常见）就信登记文件——它是本次自检自己写的。
+      if [ -r "/proc/$_spid/cmdline" ]; then
+        _cmd=$(tr '\0' ' ' < "/proc/$_spid/cmdline" 2>/dev/null)
+        case "$_cmd" in
+          *start-dsh.sh*|*/tmp/tmp.*/bin*node*) : ;;
+          *) NOTOURS=$((NOTOURS+1)); continue ;;
+        esac
+      fi
+      kill -TERM "$_spid" 2>/dev/null && REAPED=$((REAPED+1))
+    done < "$SELFPIDS"
+    sleep 0.3
+    while read -r _kind _val; do
+      [ "${_kind:-}" = "pid" ] || continue
+      _spid="${_val:-}"
+      case "$_spid" in ''|*[!0-9]*) continue ;; esac
+      kill -KILL "$_spid" 2>/dev/null || true
+    done < "$SELFPIDS"
+    if [ "$REAPED" -gt 0 ]; then
+      echo "!! 脚本自检留下了 $REAPED 个后台进程，已清理（这是自检自身的泄漏，需修）"
+    fi
+    if [ "$NOTOURS" -gt 0 ]; then
+      echo "   （另有 $NOTOURS 个登记 pid 的 cmdline 对不上，已跳过以免误杀）"
+    fi
+    # 沙箱目录也要收：自检被 KILL -9 时 trap 不执行，mktemp -d 出来的目录没人删。
+    # 只接受 /tmp/tmp.* 形态的路径，别的值一律不碰。
+    case "$SANDBOX_LEFT" in
+      /tmp/tmp.*) [ -d "$SANDBOX_LEFT" ] && rm -rf "$SANDBOX_LEFT" 2>/dev/null || true ;;
+      *) : ;;
+    esac
+    rm -f "$SELFPIDS" 2>/dev/null || true
+  fi
+
+  if [ "$SRC_RC" -eq 0 ]; then
     echo "== 脚本自检通过 =="
   else
     echo "!! 脚本自检未通过（见上）"
