@@ -1324,6 +1324,20 @@ object DshInstances {
      */
     internal var dirFsync: ((File) -> Unit)? = null
 
+    /**
+     * **"清单落盘之前"的注入点（测试专用）**：非 null 时，[delete] 的协程体会在调用
+     * `writeNow(excludeId)` **之前**调它一次。
+     *
+     * ★ 为什么必须留这个 seam：本文件唯一能"在提交之前抛出"的真实抛点是取词
+     *   （`DshAppContextHolder.context?.getString`），它在 JVM 单测里能否抛取决于
+     *   android.jar 的 `Stub!`，而真机上根本不抛 —— 也就是说这条中止路径在真机上不可达，
+     *   只能靠注入才能把"中止之后必须撤登记"钉成回归测试。没有它，本次修复删掉也不会有
+     *   一条用例变红（修复不可证伪 = 没有修复）。
+     *   与 [dirFsync] / [writeFilePermissionHook] 同一手法：null = 生产行为，一字不差。
+     *   测试必须在 `@After` 里复原（它是进程级全局）。
+     */
+    internal var deleteBeforeManifestWriteHook: ((String) -> Unit)? = null
+
     private var initialized = false
 
     /** App 启动时调用一次：从磁盘载入清单 + 异步校准状态 */
@@ -1891,6 +1905,10 @@ object DshInstances {
                 //   而清单写失败是**可回滚**的（把内存里的实例放回去即可）。
                 //   写盘必须同步等结果（writeMutex 内 writeNow），不能用 saveAsync 那种 fire-and-forget
                 //   —— 旧实现正是"异步写 + 无条件删"，写失败时实例在下次冷启原样复活、点进去是空目录。
+                // ★ 测试注入点（测试专用，生产恒为 null）：把"提交之前抛出"这条出路钉成可复现的。
+                //   放在这里是因为它正好是"已摘内存 + 已登记待删、还没落盘"这段的末端 ——
+                //   也就是 finally 那条补偿必须负责的全部形态。它不改变任何生产时序。
+                deleteBeforeManifestWriteHook?.invoke(id)
                 val manifestWritten = writeMutex.withLock {
                     runCatching { writeNow(excludeId = id) }.fold(
                         onSuccess = {
@@ -1920,25 +1938,7 @@ object DshInstances {
                     //   所以插回前先查：已经在列表里（说明重读已经把它放回来了）就不重复插。
                     // ★ r31-s02-conc-03：撤销待删登记必须与回滚**同一临界区**，且要先回到内存再撤销
                     //   （反了会露出一个"内存和待删表里都没有它"的窗口，那一刻的并发写照样会丢记录）。
-                    rollbackPendingDelete(id) {
-                        _instances.update { list ->
-                            if (list.any { it.id == id }) list
-                            else {
-                                val back = mutableListOf<DshInstance>()
-                                var inserted = false
-                                val at = removedIndex.coerceIn(0, list.size)
-                                list.forEachIndexed { i, it ->
-                                    if (!inserted && i == at) {
-                                        inst?.let { back += it }
-                                        inserted = true
-                                    }
-                                    back += it
-                                }
-                                if (!inserted && inst != null) back += inst
-                                back
-                            }
-                        }
-                    }
+                    rollbackPendingDelete(id) { restoreInstanceInPlace(id, inst, removedIndex) }
                     if (wasSelected) _selectedId.value = id
                     _deleting.update { it - id }
                     // 任务区不留终态行：这次删除**没有发生**（连目录都没动），留一条 DONE/FAILED
@@ -2028,6 +2028,24 @@ object DshInstances {
                 //   上方那段顺序注释（"上报要在 `_deleting` 移除之后"）与既有决定一字未动。
                 //   这里减的必然是**本次事务的 id**（闭包捕获），不会误伤别的实例。
                 _deleting.update { it - id }
+                // ★ P1（pendingDeletes 泄漏）：事务在**提交之前**异常退出时，没有任何出口撤销待删
+                //   登记 —— 于是该 id 在本进程内再也删不掉（[beginDeleteTransaction] 的
+                //   `pendingDeletes.containsKey`），且此后每一次**普通**写盘（[saveAsync] →
+                //   [writeNow]，不带 excludeId）都会把这份**陈旧快照**当成"磁盘真相"合并进清单：
+                //   内存里改名/改配置的新值会被它覆盖（`at >= 0 -> out[at] = pending`），冷启后改动丢失。
+                //
+                //   为什么判据是"表里还有它"而不是"走到这里就该回滚"：正常成功出口在写盘临界区
+                //   内已经 [commitPendingDelete]，写盘失败出口已经 [rollbackPendingDelete]，两者
+                //   到这里判据都是假 ⇒ 一次 synchronized 判空即返回，时序与改动前**逐字相同**；
+                //   而 `_deleting` 的移除仍早于它、[endDeleteTransaction] 仍是最后一句且全文唯一。
+                //
+                //   为什么必须是"回滚"（restore + 撤登记）而不是只 `pendingDeletes.remove(id)`：
+                //   纯 remove 会让实例**凭空消失** —— 登记发生在 [holdPendingDelete]，它已经把实例
+                //   摘出了 `_instances`；此刻内存与待删表里都没有它，而目录还在盘上。下次冷启
+                //   [adoptOrphanInstanceDirs] 会把它收编成 `name = id` 的 NOT_INSTALLED 空壳
+                //   （用户丢掉名称/版本/端口）。所以语义只能是"这次删除没发生、把它原样放回去"，
+                //   与写盘失败那条出口完全一致。
+                rollbackDeleteIfStillPending(id, inst, removedIndex, wasSelected)
                 // 闸门最后释放：必须在 `_deleting` 之后，保证"第二次 delete 能进来"时
                 // UI 上这一次的收尾痕迹已经清掉。
                 endDeleteTransaction(id)
@@ -2744,7 +2762,15 @@ object DshInstances {
      * 同一 id 已在内存里时用待删记录**替换**它（而不是跳过）：内存里那份可能是收编出来的空壳，
      * 而待删记录才是要保住名称/版本/端口的那一份。
      *
-     * @param excludeId 正在提交删除的那个 id（这次写就是它自己的落盘，必须把它落下）。
+     * @param excludeId 正在提交删除的那个 id —— 这次写**就是它自己的落盘**，所以必须把它
+     *   **排除**出去（写进去等于自我复活：清单里留着一条，下次冷启它又回来了）。
+     *   ⚠️ 旧注释写的是"必须把它落下"，与实现（`out.removeAt`）正好相反，是"manifestSnapshot
+     *   会把待删项写回磁盘"这个误判的源头 —— 别照着那句话去"修"这里。
+     *   ⚠️ 实现依赖一个**不显眼的事实**：待删项此刻已不在 `_instances` 里，所以 `at == -1`，
+     *   命中第一个分支后 `if (at >= 0)` 为假 —— 既不 remove 也不 append。调换 `when` 的分支
+     *   顺序会让 excludeId 静默失效（测试里只有注释提到 excludeId，没有任何用例真的以
+     *   `writeNow(excludeId=…)` 调它 —— 复验：`grep -rn 'writeNow(excludeId' FCL/src/test/` 零命中，
+     *   所以调换 when 分支顺序不会有用例变红）。
      */
     private fun manifestSnapshot(excludeId: String? = null): List<DshInstance> {
         synchronized(pendingDeleteLock) {
@@ -2823,6 +2849,69 @@ object DshInstances {
             restore()
             pendingDeletes.remove(id)
         }
+    }
+
+    /**
+     * 把实例按**原位置**放回 `_instances`；已在列表里则原样返回（幂等）。
+     *
+     * ★ 幂等是硬要求，不是保险：调用者之一是写盘失败的回滚，等待写盘期间
+     *   `retryManifestLoad()` 可能已经把磁盘真相整份替换进来（其中这条记录还在，因为本次写
+     *   正是失败的）。无脑插回会得到"同一 id 两份"，而 `_instances` 是 List 不是 Set ——
+     *   `byId` / `firstOrNull` 只取第一份，`updateConfig` 的 map 却会同时改两份。
+     *
+     * ★ `inst == null`（ghost id，本来就没登记过待删）时什么都不做：它从未被摘出列表，
+     *   凭空插一个空壳实例是把"删不存在的 id"变成"创建实例"。
+     *
+     * @param removedIndex 摘出前的位置（[delete] 在摘内存**之前**取）；越界会被夹到合法区间。
+     */
+    private fun restoreInstanceInPlace(id: String, inst: DshInstance?, removedIndex: Int) {
+        if (inst == null) return
+        _instances.update { list ->
+            if (list.any { it.id == id }) list
+            else {
+                val back = mutableListOf<DshInstance>()
+                var inserted = false
+                val at = removedIndex.coerceIn(0, list.size)
+                list.forEachIndexed { i, it ->
+                    if (!inserted && i == at) {
+                        back += inst
+                        inserted = true
+                    }
+                    back += it
+                }
+                if (!inserted) back += inst
+                back
+            }
+        }
+    }
+
+    /**
+     * **事务中止时撤销待删登记**（[delete] 的 `finally` 里调）。
+     *
+     * 判据是"登记表里还有它"：已提交（[commitPendingDelete]）与已回滚（[rollbackPendingDelete]）
+     * 的出口都走不到实质性动作，所以这条对**正常路径零时序变化**（一次 synchronized 判空即返回，
+     * 且不取 `writeMutex`，不会与写盘成环）。
+     *
+     * ★ 为什么必须是回滚语义而不是只把 id 从 [pendingDeletes] 摘掉：登记发生在
+     *   [holdPendingDelete]，那一步已经把实例摘出了 `_instances`。中止时若只撤登记，
+     *   内存与待删表里就都没有它了，而目录还在盘上 —— 下次冷启
+     *   [adoptOrphanInstanceDirs] 会把它收养成 `name = id` 的 NOT_INSTALLED 空壳。
+     *   也就是"删除没发生"必须意味着"实例原样回来"，两者不能只做一半。
+     *
+     * ★ 为什么判据可以在锁外读：此刻 id 仍在 [deleteInFlight] 里（[endDeleteTransaction]
+     *   是本函数之后的下一条语句），而 [beginDeleteTransaction] 的第一条判据就是它 ——
+     *   所以没有任何并发方能在这个窗口里把该 id 重新登记进 [pendingDeletes]。
+     */
+    private fun rollbackDeleteIfStillPending(
+        id: String,
+        inst: DshInstance?,
+        removedIndex: Int,
+        wasSelected: Boolean
+    ) {
+        if (!synchronized(pendingDeleteLock) { pendingDeletes.containsKey(id) }) return
+        rollbackPendingDelete(id) { restoreInstanceInPlace(id, inst, removedIndex) }
+        // 与写盘失败回滚同口径：删除没发生，选中项也该退回来（成功出口早已把它挪走了）。
+        if (wasSelected) _selectedId.value = id
     }
 
     /**

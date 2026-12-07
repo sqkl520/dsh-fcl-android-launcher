@@ -52,6 +52,13 @@ import java.util.concurrent.atomic.AtomicReference
  *   同时 `_deleting` 也必须被兜底清掉。用 `dirFsync` seam 注入一个"写完就抛"的替身，
  *   走的是**真实生产路径**（`writeNow → writeManifest → dirFsync`），不靠调度运气。
  * - [t4_transactionGateIsInsideAffinallyBlock] —— T4：源码形状钉子（`launch` 体里有 `finally`）。
+ * - [t6_abortBeforeManifestWriteRollsBackThePendingRegistration] —— T6（**P1 的行为钉**）：
+ *   事务在「已登记待删、还没落盘」之间中止时，登记必须被撤销**且实例必须回到内存**
+ *   （只撤登记会让实例凭空消失，冷启被收养成 name=id 的空壳）。HEAD 上红。
+ * - [t7_abortBeforeManifestWriteDoesNotFreezeTheStaleSnapshotIntoTheManifest] —— T7（P1 的副作用钉）：
+ *   中止后的一次**普通**写盘不得把那份陈旧快照盖回清单（否则改名/改配置在盘上静默回退）。
+ * - [t8_finallyRollsBackThePendingRegistrationBeforeReleasingTheGate] —— T8（P1 的形状钉）：
+ *   补偿必须在 `_deleting -= id` 之后、`endDeleteTransaction` 之前，且必须是"回滚"而非裸 remove。
  *
  * ## 怎么把窗口钉成确定的（不靠概率、不靠高频采样）
  * `delete()` 的异步段固定在 [com.dsh.core.DshAppScope]（`SupervisorJob + Dispatchers.IO`），
@@ -411,10 +418,14 @@ class R41DeleteTransactionTest {
         } finally {
             releaseRuntimeState()
             DshInstances.dirFsync = null
+            // ★ 进程级全局 seam：漏复原会让**下一条**用例的 delete 在写盘前被注入的替身打中
+            //   （症状是"单跑绿、整批红"）。t6/t7 各自的 finally 里也复了一次，这里是最后一道。
+            DshInstances.deleteBeforeManifestWriteHook = null
             restorePaths()
             DshInstances.resetForTest()
             DshTasks.clearFinishedForTest()
             DshInstances.dirFsync = null
+            DshInstances.deleteBeforeManifestWriteHook = null
             root.deleteRecursively()
         }
     }
@@ -462,6 +473,20 @@ class R41DeleteTransactionTest {
             Thread.sleep(5)
         }
         return ref.get()
+    }
+
+    /**
+     * 读回清单原文。
+     *
+     * ★ 必须容 `.tmp`：`writeManifest` 在 rename 失败时**保留 `.tmp`**（里面是完整的新清单，
+     *   可人工找回），而 JVM-Windows 的 `renameTo` 不覆盖同名目标。两个平台读到的都是同一次写的
+     *   内容 —— 与 `DshInstancesPersistenceTest.awaitManifestText` 同一口径。
+     */
+    private fun manifestText(root: File): String {
+        val target = File(root, "instances.json")
+        if (target.isFile) return target.readText()
+        val tmp = File(root, "instances.json.tmp")
+        return if (tmp.isFile) tmp.readText() else ""
     }
 
     private fun holdRuntimeInStartingState(id: String) {
@@ -584,4 +609,274 @@ class R41DeleteTransactionTest {
             assertEquals("endDeleteTransaction 必须幂等", emptySet<String>(), deleteInFlightSet().toSet())
         }
     }
+
+    // --- T6/T7：提交**之前**中止时，待删登记必须被撤销（P1 pendingDeletes 泄漏）---
+
+    /**
+     * **P1 的证伪条件（行为钉）**：删除事务在「已摘内存 + 已登记待删」之后、
+     * 「清单落盘」之前中止时，待删登记必须被撤销、实例必须按原位回到内存。
+     *
+     * ## 缺陷本体
+     * `delete()` 的协程体只有 `finally` 这一个兜底收尾点，而它原来只做两件事：
+     * `_deleting -= id` 与 `endDeleteTransaction(id)`（后者 KDoc 自己写明"只清
+     * `deleteInFlight`，**不碰** `pendingDeletes`"）。撤销待删登记的两个出口
+     * （`commitPendingDelete` / 写盘失败分支的 `rollbackPendingDelete`）都在 `try` 体内、
+     * 都在抛点之后才可达 ⇒ 在这两者之间抛出时，条目永久留在 `pendingDeletes` 里。后果两个：
+     * 1. `beginDeleteTransaction` 的 `pendingDeletes.containsKey(id)` 恒真 ⇒ 该 id 在本进程内
+     *    再也删不掉；
+     * 2. 此后每一次**普通**写盘（`saveAsync` → `writeNow()`，不带 excludeId）都把这份**陈旧快照**
+     *    合并进清单，命中 `at >= 0 -> out[at] = pending` ⇒ 内存里改名/改配置的新值被它覆盖。
+     *
+     * ## 为什么不能用「注入一个必抛的 Context」来复现
+     * 那要 `Unsafe.allocateInstance` 造一个假 `Context` 塞进 `DshAppContextHolder`，而 `delete()`
+     * 会顺手 `DshServices.installer(fakeCtx)` 把 `installerRef` 永久绑在假 Context 上 ——
+     * 它没有重置入口，MiniRunner 在同一个 JVM 里跑全部测试类，后面的用例会拿到绑着假 Context
+     * 的安装器（"单跑绿、整批红"）。所以用 [`DshInstances.deleteBeforeManifestWriteHook`] ——
+     * 与同文件的 `dirFsync` / 本仓的 `writeFilePermissionHook` 同一手法：null = 生产行为。
+     *
+     * ## 断言为什么是"回滚"而不是"只撤登记"
+     * 登记发生在 `holdPendingDelete`，那一步已经把实例摘出 `_instances`。所以中止时若只
+     * `pendingDeletes.remove(id)`，实例在内存与待删表里**都没有了**，而目录还在盘上 ——
+     * 下次冷启 `adoptOrphanInstanceDirs` 会把它收养成 `name = id` 的 NOT_INSTALLED 空壳。
+     * 正确语义是"这次删除没发生、实例原样回来"，与写盘失败出口完全一致。本用例连这条一起钉：
+     * 断言实例**名字**也回来了（收编空壳的 name 会等于 id，那是可区分的）。
+     */
+    @Test
+    fun t6_abortBeforeManifestWriteRollsBackThePendingRegistration() {
+        withInstancesDir("dsh-p1-pending-leak") { root, id ->
+            setUpPaths(root)
+            DshInstances.resetForTest()
+            DshTasks.clearFinishedForTest()
+            DshInstances.loadFrom(File(root, "instances.json"))
+            val originalName = DshInstances.byId(id)?.name
+            assertNotNull("前置：实例应在内存里", originalName)
+
+            // ★ 让事务确定地中止在"摘完内存、还没落盘"这一刻：抛点之后没有任何撤销出口可达。
+            //
+            //   为什么在钩子里就把窗口状态记下来：begin → 落盘之间只隔着 cancel / stopIf / 一次性
+            //   日志（运行时为空时几毫秒），轮询去撞这个窗口是概率型的。钩子**就在窗口里**同步执行，
+            //   所以"窗口确实坐进去了"这件事在这里是确定的，不是采样出来的。
+            val sawWindow = AtomicReference<Boolean?>(null)
+            DshInstances.deleteBeforeManifestWriteHook = { hookedId ->
+                sawWindow.set(
+                    hookedId == id &&
+                        DshInstances.byId(id) == null &&
+                        pendingDeletesMap().containsKey(id)
+                )
+                throw IllegalStateException("P1 injected: abort before the manifest write")
+            }
+            try {
+                assertTrue(
+                    "前置：delete 必须在**同步段**受理（真实中止发生在协程里）",
+                    DshInstances.delete(id) { }
+                )
+                // 收尾（finally）必然发生：闸门释放是它的最后一句。
+                assertTrue("前置：事务必须收尾（闸门释放）", awaitTransactionGateReleased(id, 30_000))
+                assertEquals(
+                    "前置：中止必须发生在「实例已摘出内存 + 已登记待删」的窗口里" +
+                        "（否则本用例没打到 P1 那条出路）",
+                    true, sawWindow.get()
+                )
+
+                assertEquals(
+                    "★ 证伪条件 1：中止后待删登记必须被撤销" +
+                        "（残留会让该 id 在本进程内再也删不掉：实际 ${pendingDeletesMap().keys}）",
+                    emptySet<String>(), pendingDeletesMap().keys.toSet()
+                )
+                assertEquals(
+                    "★ 证伪条件 2：实例必须按原位**回到内存**（只撤登记会让它在内存与待删表里同时消失，" +
+                        "下次冷启被 adopt 成 name=id 的空壳）",
+                    listOf(id), DshInstances.instances.value.map { it.id }
+                )
+                assertEquals(
+                    "★ 证伪条件 3：回来的必须是**原来那一份**（名称不能被收编空壳的 name=id 顶替）",
+                    originalName, DshInstances.byId(id)?.name
+                )
+            } finally {
+                DshInstances.deleteBeforeManifestWriteHook = null
+            }
+
+            // 证伪条件 4：该 id 必须能再删 —— 这是"登记确实被撤销"的直接证据。
+            //
+            // ★ 必须在**摘掉注入点之后**再删：留着钩子，第二次事务同样会中止在写盘之前，于是它
+            //   走到的是"再中止一次"而不是"正常删一次"。
+            // ★ 必须先移走 instances.json：JVM-Windows 的 `renameTo` 不覆盖同名目标，留着它这次写
+            //   必然失败、走回滚出口（本文件其他用例同一手法）。回滚也不算失败——但那样就证明不了
+            //   "第二次真的删成功了"，所以这里让它走成功出口。
+            assertTrue("前置：应能先移走清单文件", File(root, "instances.json").delete())
+            assertTrue(
+                "★ 证伪条件 4：中止后同一个 id 必须还能再删（登记残留时这里恒为 false）",
+                DshInstances.delete(id) { }
+            )
+            assertTrue("前置：第二次事务必须收尾", awaitTransactionGateReleased(id, 30_000))
+            assertTrue(
+                "前置：第二次（无注入的）事务必须真的删掉了它（登记残留时它连进都进不来）",
+                awaitDeletingEmpty(id, 30_000) && DshInstances.byId(id) == null
+            )
+            assertEquals(
+                "前置：收尾之后两张表都必须是干净的",
+                emptySet<String>(), pendingDeletesMap().keys.toSet() + deleteInFlightSet()
+            )
+        }
+    }
+
+    /**
+     * **P1 的证伪条件（副作用钉）**：中止之后的一次**普通写盘**不得把那份陈旧快照盖回清单。
+     *
+     * 为什么单独立一条：`pendingDeletes` 的语义是"磁盘上还没落这一笔"，`manifestSnapshot` 会把
+     * 它合并进**任何**一次写盘的快照里。残留之后，`saveAsync()` → `writeNow()`（不带 excludeId）
+     * 会命中 `at >= 0 -> out[at] = pending`：重读回来的实例**被删除发起那一刻的旧值替换**，
+     * 于是此后改名/改配置全部写不进盘 —— 界面（读内存）一切正常，只有冷启后才发现改动丢了。
+     * 这条比"该 id 删不掉"更难查，所以单独钉一次落盘内容。
+     *
+     * ⚠️ 不测"delete 自己那次写会把它写回盘" —— 那是**假的**：`excludeId` 生效
+     * （`manifestSnapshot` 里 `pending.id == excludeId` 分支把它剔除），实测落盘清单里不含它。
+     */
+    @Test
+    fun t7_abortBeforeManifestWriteDoesNotFreezeTheStaleSnapshotIntoTheManifest() {
+        withInstancesDir("dsh-p1-stale-snapshot") { root, id ->
+            setUpPaths(root)
+            DshInstances.resetForTest()
+            DshTasks.clearFinishedForTest()
+            DshInstances.loadFrom(File(root, "instances.json"))
+            assertNotNull("前置：实例应在内存里", DshInstances.byId(id))
+
+            // 同 t6：窗口状态在钩子内部（窗口里）同步记下，不靠轮询去撞。
+            val sawWindow = AtomicReference<Boolean?>(null)
+            DshInstances.deleteBeforeManifestWriteHook = {
+                sawWindow.set(
+                    DshInstances.byId(id) == null && pendingDeletesMap().containsKey(id)
+                )
+                throw IllegalStateException("P1 injected: abort before the manifest write")
+            }
+            try {
+                assertTrue("前置：delete 应受理", DshInstances.delete(id) { })
+                assertTrue("前置：事务必须收尾", awaitTransactionGateReleased(id, 30_000))
+                assertEquals(
+                    "前置：中止必须发生在「已摘内存 + 已登记待删」的窗口里（否则没打到 P1）",
+                    true, sawWindow.get()
+                )
+            } finally {
+                DshInstances.deleteBeforeManifestWriteHook = null
+            }
+
+            // 中止之后在**内存里**改名，再走一次**普通**写盘。
+            //
+            // ★ 为什么不走 `updateConfig(id, name = …)`：它内部会 `saveAsync()`，那个协程与下面
+            //   这次同步 `writeNow()` 会撞同一份 `.tmp` + rename（Windows 上 rename 不覆盖目标），
+            //   偶发红的原因会是测试自己的写竞争，而不是被测语义。这里只需要"内存里是新值、
+            //   接下来的一次普通写盘"这两件事，所以直接改内存流（本文件 `rebuildInstance` 同一手法），
+            //   写盘路径仍然是生产的 `writeNow()`。
+            memoryFlow().update { list ->
+                list.map { if (it.id == id) it.copy(name = "中止后改的新名字") else it }
+            }
+            assertEquals(
+                "前置：内存里必须已是新名字（若这里为空，说明中止后实例没回到内存 —— 见 t6）",
+                "中止后改的新名字", DshInstances.byId(id)?.name
+            )
+            assertTrue("前置：先移走清单文件（JVM-Windows 的 renameTo 不覆盖同名目标）",
+                File(root, "instances.json").delete())
+            DshInstances.writeNow()
+
+            val written = manifestText(root)
+            assertTrue("前置：写盘必须真的落下了内容（实际：$written）", written.isNotEmpty())
+            assertTrue(
+                "★ 证伪条件：落盘清单必须是**中止后**的值（残留登记会让它冻结成删除发起那一刻的旧值；" +
+                    "实际：$written）",
+                written.contains("中止后改的新名字")
+            )
+            assertFalse(
+                "★ 证伪条件（反面）：清单里不得出现删除发起那一刻的旧名字" +
+                    "（出现即为「陈旧快照覆盖新值」，实际：$written）",
+                written.contains("SP-04 的实例")
+            )
+            assertEquals(
+                "★ 证伪条件：清单里该实例必须恰好一份（残留登记合并时会产生重复项）",
+                1, Regex("\"id\"\\s*:\\s*\"$id\"").findAll(written).count()
+            )
+        }
+    }
+
+    /**
+     * **结构性不变量钉**：`delete()` 的 `finally` 必须在放闸**之前**撤销待删登记，
+     * 且这条补偿必须走「回滚」（restore 在 remove 之前），不是裸 `remove`。
+     *
+     * 为什么要钉形状：这条补偿只在一条生产上**不可达**的出路（提交前抛出）上生效，
+     * 行为用例能证明它今天有效，但证明不了"以后没人把它挪到放闸之后 / 改成裸 remove"。
+     * 两个判据都是**语义性**的，不是格式性的：
+     * - 顺序：`endDeleteTransaction` 一放闸，`beginDeleteTransaction` 就允许下一次删除 ⟹
+     *   补偿若排在它之后，就存在"闸门已放、登记还没撤"的窗口，第二次 delete 会被残留登记拒掉；
+     * - 回滚而非裸删：`rollbackPendingDelete` 里的 `restore()` 是"实例回到内存"的唯一保证
+     *   （裸 `pendingDeletes.remove` 会让实例凭空消失，见 t6 的 KDoc）。
+     */
+    @Test
+    fun t8_finallyRollsBackThePendingRegistrationBeforeReleasingTheGate() {
+        val src = resolveUnder("FCL/src/main/java/com/dsh/core/DshInstances.kt")
+        assertNotNull("必须能找到 DshInstances.kt（cwd=${File(".").absolutePath}）", src)
+        // ★ 先剥掉**整行注释**再检查形状。
+        //   为什么必须剥：这条用例最容易的"假通过"就是把调用注释掉 —— 注释里的同一段字面量
+        //   仍然会被 indexOf 找到，于是"修复被禁用"而形状钉依然绿（本轮实测过：注掉那一行后
+        //   t8 仍 PASS）。剥注释让判据只认真的会执行的代码。
+        val text = src!!.readText().lineSequence()
+            .filterNot { line ->
+                val t = line.trimStart()
+                t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
+            }
+            .joinToString("\n")
+
+        val deleteAt = text.indexOf("fun delete(id: String, onFinished: ((Boolean) -> Unit)? = null): Boolean {")
+        assertTrue("必须能定位 delete() 的定义", deleteAt >= 0)
+        val launchAt = text.indexOf("DshAppScope.scope.launch {", deleteAt)
+        assertTrue("debug: deleteAt=$deleteAt launchAt=$launchAt", launchAt > deleteAt)
+        val body = text.substring(launchAt)
+
+        val finallyAt = body.indexOf("} finally {")
+        assertTrue("delete() 的协程体必须有 finally（闸门与补偿的唯一兜底点）", finallyAt > 0)
+        val finallyEnd = body.indexOf("\n            }\n", finallyAt).let {
+            if (it < 0) body.length else it
+        }
+        val finallyBody = body.substring(finallyAt, finallyEnd)
+
+        val rollbackAt = finallyBody.indexOf("rollbackDeleteIfStillPending(id")
+        val deletingAt = finallyBody.indexOf("_deleting.update { it - id }")
+        val endAt = finallyBody.indexOf("endDeleteTransaction(id)")
+
+        assertTrue("★ finally 里必须撤销待删登记（否则提交前中止会永久残留）", rollbackAt >= 0)
+        assertTrue(
+            "★ 补偿必须在 `_deleting -= id` 之后（UI 收尾痕迹先清，与既有顺序一致）",
+            deletingAt in 0 until rollbackAt
+        )
+        assertTrue(
+            "★ 补偿必须在 `endDeleteTransaction(id)` **之前** —— 放闸后再撤登记会留下" +
+                "「闸门已开、登记还在」的窗口，第二次 delete 被残留登记拒掉",
+            rollbackAt < endAt
+        )
+
+        // 补偿本身必须是"回滚"（同一临界区内先 restore 再撤登记），不是裸 remove。
+        val helperAt = text.indexOf("private fun rollbackDeleteIfStillPending(")
+        assertTrue("必须能定位补偿函数", helperAt >= 0)
+        val helperBody = text.substring(helperAt, minOf(text.length, helperAt + 2000))
+        val callAt = helperBody.indexOf("rollbackPendingDelete(")
+        assertTrue("★ 补偿必须复用 rollbackPendingDelete（restore 与撤登记同一临界区）", callAt >= 0)
+        // ⚠️ 判据是"这一行里同时出现 restoreInstanceInPlace"：调用处写成
+        //   `rollbackPendingDelete(id) { restoreInstanceInPlace(...) }`，restore 在**尾随 lambda 里**
+        //   —— 用裸 indexOf 比两个字符串会得出"restore 在下标更大的位置"，那是写法造成的假红。
+        val callLine = helperBody.substring(callAt).lineSequence().first() + helperBody.substring(callAt).lineSequence().drop(1).first()
+        assertTrue(
+            "★ 补偿必须把实例放回内存（restoreInstanceInPlace）—— 只撤登记会让实例凭空消失，" +
+                "下次冷启被收养空壳。实际调用行：$callLine",
+            callLine.contains("restoreInstanceInPlace(id")
+        )
+        assertTrue(
+            "★ 纯 `pendingDeletes.remove` 不算补偿（它不恢复内存），补偿必须走 rollbackPendingDelete",
+            !helperBody.substring(0, callAt + callLine.length).contains("pendingDeletes.remove")
+        )
+
+        // 放闸点全文唯一（一处占闸 + 一处放闸），与 t4 同一口径。
+        assertEquals(
+            "★ 释放点只允许一处",
+            1, text.split("endDeleteTransaction(id)").size - 1
+        )
+    }
+
 }
