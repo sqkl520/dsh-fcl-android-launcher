@@ -2,7 +2,6 @@ package com.dsh
 
 import com.dsh.core.ProotProcessExecutor
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -34,7 +33,6 @@ import java.io.File
  * 第一条）。所以每条都配了**反面断言**，让"最省事的回退"变成 obviously wrong。
  */
 class R49SilentFailureTest {
-
     private val runtime by lazy { mainSourceFile("core/DshRuntime.kt") }
     private val instances by lazy { mainSourceFile("core/DshInstances.kt") }
 
@@ -66,15 +64,17 @@ class R49SilentFailureTest {
         assertTrue("找不到 SIGKILL 发送点（pid, 9）", sigKill.containsMatchIn(body))
 
         // 两条 sendSignal 都必须紧跟 onFailure（中间可能夹行尾注释 `// SIGTERM`，以及注释行）
-        val withHandler = Regex(
-            """sendSignal\(pid\.toInt\(\), (?:15|9)\)\s*\}.*?\n\s*\.onFailure""",
-            setOf(RegexOption.DOT_MATCHES_ALL)
-        ).findAll(body).count()
+        val withHandler =
+            Regex(
+                """sendSignal\(pid\.toInt\(\), (?:15|9)\)\s*\}.*?\n\s*\.onFailure""",
+                setOf(RegexOption.DOT_MATCHES_ALL)
+            ).findAll(body).count()
         assertEquals(
             "★ killBlocking 的两条 sendSignal 都必须接 .onFailure 记录失败；" +
                 "实际命中 $withHandler 处（应为 2）。不接的后果：停止失败时只剩「仍存活」这句，" +
                 "查不出是 SecurityException 还是 SELinux 拦的",
-            2, withHandler
+            2,
+            withHandler
         )
     }
 
@@ -106,7 +106,8 @@ class R49SilentFailureTest {
         assertEquals(
             "★ killBlocking 里每条 sendSignal 后面都必须紧跟 .onFailure；" +
                 "没有收尾的有 $bareCount 条（应为 0）",
-            0, bareCount
+            0,
+            bareCount
         )
     }
 
@@ -154,7 +155,8 @@ class R49SilentFailureTest {
         assertEquals(
             "★ 备份失败必须被观测：copyTo 之后紧跟 .onFailure 的写法只应有 1 处、裸写法应为 0；" +
                 "实测裸写法 $bareCopy 处",
-            0, bareCopy
+            0,
+            bareCopy
         )
     }
 
@@ -264,7 +266,8 @@ class R49SilentFailureTest {
                 "★ T-40：$name 里不许再有裸 DshLogBus.append —— 它若抛，异常会穿出守护线程，" +
                     "CrashReporter 会 killCurrentProcess() 把整个 App 带走；必须走 appendQuietly。" +
                     "实测裸调用：${bare.map { it.trim() }}",
-                0, bare.size
+                0,
+                bare.size
             )
             assertTrue(
                 "★ T-40：$name 的诊断必须真的还在（别为了过测试把日志删了）—— 代码行里找不到 appendQuietly(",
@@ -304,8 +307,9 @@ class R49SilentFailureTest {
         // 引用代码原文）满足，等于假绿。花括号配对没有这个漏洞。
         val catchAt = body.indexOf("catch (t: Throwable)")
         val open = body.indexOf('{', catchAt)
-        val catchBody = braceBody(body, open)
-            ?: throw AssertionError("catch (t: Throwable) 的括号不配对（源码被改坏了？）")
+        val catchBody =
+            braceBody(body, open)
+                ?: throw AssertionError("catch (t: Throwable) 的括号不配对（源码被改坏了？）")
         // ★ 只认**代码行**：本文件的注释规范就是引用代码原文（`[TIMEOUT_EXIT_CODE]` 那类引用
         //   会出现在 KDoc 里）。实测过：只用 `catchBody.contains(...)` 时，把 catch 体掏空
         //   只剩注释，本条仍然绿 —— 那正是"加了 catch 让它不崩、然后什么都不记"这个错解。
@@ -386,7 +390,8 @@ class R49SilentFailureTest {
         assertEquals(
             "★ T-40：start() 启动段里不许出现裸 DshLogBus.append（诊断必须走 appendQuietly）；" +
                 "实测：${prelude.lines().filter { it.contains("DshLogBus.append(") }.map { it.trim() }}",
-            0, prelude.lines().count { it.contains("DshLogBus.append(") }
+            0,
+            prelude.lines().count { it.contains("DshLogBus.append(") }
         )
         assertTrue(
             "★ T-40：start 里关写端失败的诊断必须真的还在（ProotProcessExecutor.appendQuietly）",
@@ -404,7 +409,9 @@ class R49SilentFailureTest {
     fun appendQuietlyStillLandsInTheLogBus() {
         val token = "dsh-t40-appendquietly-" + System.nanoTime()
         ProotProcessExecutor.appendQuietly("[proot] $token")
-        val all = com.dsh.core.DshLogBus.export()
+        val all =
+            com.dsh.core.DshLogBus
+                .export()
         assertTrue(
             "★ T-40：appendQuietly 必须真的往总线追加（空实现会让所有诊断一起消失）；" +
                 "日志尾部：${all.lines().takeLast(3)}",
@@ -423,10 +430,11 @@ class R49SilentFailureTest {
      * 便于后来者看到"缺陷长什么样"）。连注释一起扫会把文档当成缺陷，实测在其他轮次已踩过
      * 一次假红（见 `R49ProotExecFixTest.pidPreResolveIsNotBareRunCatching` 的说明）。
      */
-    private fun codeLines(block: String): List<String> = block.lines().filter { line ->
-        val t = line.trimStart()
-        !(t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") || t.startsWith("*/"))
-    }
+    private fun codeLines(block: String): List<String> =
+        block.lines().filter { line ->
+            val t = line.trimStart()
+            !(t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") || t.startsWith("*/"))
+        }
 
     /** 从 `{` 的下标开始做花括号配对，返回**体内**文本；不配对返回 null（口径同 R49ProotExecFixTest）。 */
     private fun braceBody(text: String, openBraceIndex: Int): String? {
