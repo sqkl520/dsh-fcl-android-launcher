@@ -34,6 +34,72 @@ VER=$(sed -n 's/^dshVersion=//p' "$PROPS" 2>/dev/null | tr -d '\r' | head -1)
 CODE=$(sed -n 's/^dshVersionCode=//p' "$PROPS" 2>/dev/null | tr -d '\r' | head -1)
 if [ -n "$VER" ]; then ok "gradle.properties: dshVersion=$VER (code=$CODE)"; else bad "gradle.properties 缺少 dshVersion="; VER="?"; fi
 
+# ★ versionCode 必须是数字，且必须**严格大于**所有已发布 tag 里的最大值。
+#   原来这里只把 CODE 读出来打印在括号里，全脚本再无第二处引用 —— 也就是说
+#   「versionCode 单调递增」这条发版前提从来没被检查过。后果不是脚本报错，
+#   而是发出去的包在用户机上 INSTALL_FAILED_VERSION_DOWNGRADE：用户必须先卸载
+#   （连同数据）才能装，等于丢数据。这正是 release.sh 第 6 步那道闸门要挡的事，
+#   但它只在**发版那一刻**才跑；体检阶段就该先看见。
+#
+# ★ 判据取「所有本地 tag 的 gradle.properties」而不是线上 API：
+#   · 线上 releases API 不返回 versionCode，逐个下附件（每个约 159MB）不现实；
+#   · tag 里就有一份出包时的 gradle.properties，`git grep` 一次扫完
+#     （复验耗时：time git grep -n '^dshVersionCode=' $(git tag --list 'v*') -- gradle.properties）。
+#   · 已知偏差：base tag v0.1.6-SNAPSHOT 的 tag 内 code(107) 与线上真包(106) 差 1
+#     （tag 是事后回填的）。方向只会让这条检查更严，不会放过撞号。
+case "$CODE" in
+  '') bad "gradle.properties 缺少 dshVersionCode=（发版闸门无法判定能否覆盖安装）" ;;
+  *[!0-9]*) bad "dshVersionCode 不是纯数字（读到 '$CODE'）" ;;
+  *)
+    if command -v git >/dev/null 2>&1 && [ -d "$SRC/.git" ]; then
+      # ★ 判据必须排除「当前 dshFixLabel 对应的那个 tag」，否则正常状态会被判红。
+      #   dshVersionCode 与 dshFixLabel 是一对：fix22 发布时 code=132，此后工作区
+      #   一直保持 fix22/132 直到下一轮抬 label。此时 code 等于已发布最大值是**正确**的，
+      #   不是撞号。真正的撞号是「code 与别的 fix 重复」或「新 fix 用了不大于旧的 code」。
+      #   实测：不排除时本仓当前 HEAD（fix22 / 132）会被误报 FAIL。
+      CUR_TAG=""
+      # 这里必须**就地**再读一次 dshFixLabel：下面第 3 段（fix 标签 vs 公开发布）里的
+      # $FIXLBL 是在 180 行之后才赋值的，本段在它之前 —— 直接用会永远拿到空字符串，
+      # 于是「当前 fix 自己的 tag」永远排除不掉，当前 HEAD 会被误判撞号。
+      _fixlbl_now=$(sed -n 's/^dshFixLabel=//p' "$PROPS" 2>/dev/null | tr -d '\r' | head -1)
+      [ -n "$_fixlbl_now" ] && CUR_TAG="v${VER}-${_fixlbl_now}"
+      # ★ 一次 git grep 扫全部 tag，输出形如 `v0.1.6-SNAPSHOT-fix22:gradle.properties:dshVersionCode=132`。
+      #   不能写成「逐 tag `git show <t>:gradle.properties`」：那要对每个 tag fork 一个
+      #   git 进程，实测本机 22 个 tag 的循环要两分多钟（2m12s），而单次 `git grep`
+      #   扫全部 tag 是秒级。这个脚本每次体检都要跑，两分钟不可接受。
+      #   复验：time git grep -n '^dshVersionCode=' $(git tag --list 'v*') -- gradle.properties
+      #   （不写 set +e / set -e：本脚本没有 set -e，那对会把它永久打开。见第 2 段注释。）
+      TAG_CODES=$(git -C "$SRC" grep -n '^dshVersionCode=' $(git -C "$SRC" tag --list 'v*') \
+                    -- gradle.properties 2>/dev/null | tr -d '\r')
+      MAX_OTHER=0; MAX_OTHER_TAG=""; DUP_TAG=""
+      # IFS 用换行：tag 名里不会有空格，但路径里可能有 —— 按行读最稳
+      _oldifs=$IFS; IFS='
+'
+      for _line in $TAG_CODES; do
+        _t=${_line%%:*}
+        _rest=${_line#*:}
+        _c=${_rest##*dshVersionCode=}
+        case "$_c" in ''|*[!0-9]*) continue ;; esac
+        [ "$_t" = "$CUR_TAG" ] && continue
+        [ "$_c" = "$CODE" ] && DUP_TAG="$_t"
+        if [ "$_c" -gt "$MAX_OTHER" ]; then MAX_OTHER="$_c"; MAX_OTHER_TAG="$_t"; fi
+      done
+      IFS=$_oldifs
+      if [ -n "$DUP_TAG" ]; then
+        bad "dshVersionCode=$CODE 与已发布 tag $DUP_TAG 重复（同 code 不同内容 ⇒ 用户机上 INSTALL_FAILED_UPDATE_INCOMPATIBLE）"
+      elif [ "$MAX_OTHER" -eq 0 ]; then
+        warn "除当前 fix 外没有其他带 dshVersionCode 的 tag，跳过单调性检查（首个版本？）"
+      elif [ "$CODE" -le "$MAX_OTHER" ]; then
+        bad "dshVersionCode=$CODE 没有严格大于其他已发布 tag 的最大值 $MAX_OTHER（$MAX_OTHER_TAG）→ 本该是 $((MAX_OTHER + 1)) 或更大"
+      else
+        ok "dshVersionCode=$CODE 严格大于其他已发布 tag 的最大值 $MAX_OTHER（单调）"
+      fi
+    else
+      warn "不在 git 仓库里，跳过 versionCode 单调性检查"
+    fi
+    ;;
+esac
+
 # 文档里声明的版本号：只在「声明处」比对，不在历史记录里比对
 #   声明处 = README.md / README-EN.md 的 badge、docs/RELEASES.md 的 `## <版本>` 标题
 # ★ 2026-11-23 修：去掉了 docs/INDEX.md 与 docs/CHANGELOG.md 两条。
@@ -154,19 +220,46 @@ echo
 echo "=============================================="
 echo " 2. 仓库 status"
 echo "=============================================="
-SRC_ST=$(git -C "$SRC" status --porcelain | tr -d '\r')
-if [ -z "$SRC_ST" ]; then ok "源码仓干净"; else bad "源码仓有未提交改动："; echo "$SRC_ST" | sed 's/^/         /'; fi
+# ★ 必须看退出码，不能只看 stdout。
+#   `git status --porcelain` 在**不是 git 仓库**的目录上返回 rc=128、stdout 为空；
+#   原写法 `SRC_ST=$(git ...)` 只拿到空字符串，于是打印「源码仓干净 ✅」。
+#   实测：把仓库内容（不含 .git）拷到 /tmp/nogit-repo-proof，SRC 指过去，
+#   本脚本最终输出「结果：全部通过 ✅」rc=0 —— 一个根本不是仓库的目录被判成干净。
+#   SRC=<路径> 是可被覆盖的（手机布局、CI 检出目录都可能指错），这条路径会真被走到。
+# ★ 退出码必须直接取自 git，不能取自管道末端。
+#   写成 `SRC_ST=$(git ... | tr -d '\r'); rc=$?` 时 rc 是 **tr** 的（恒 0）——
+#   git 的 128 被管道吞掉，于是这条修复本身会变成一条新的假绿。
+#   实测：先按管道写法改了一版，SRC 指到非仓库目录仍然打印「源码仓干净」。
+# ★ 本脚本没有 `set -e`（只有 set -u），所以这里**不能**写 set +e / set -e 配对：
+#   第一条 `set -e` 会把 errexit 永久打开，后续任何非零返回都会中途退出脚本 ——
+#   那是一次静默的全局行为变更。
+SRC_ST=$(git -C "$SRC" status --porcelain 2>/dev/null)
+SRC_ST_RC=$?
+SRC_ST=$(printf '%s' "$SRC_ST" | tr -d '\r')
+if [ "$SRC_ST_RC" -ne 0 ]; then
+  bad "无法读取源码仓的 git 状态（git status 退出码 $SRC_ST_RC —— 这不是一个 git 仓库？SRC=$SRC）"
+elif [ -z "$SRC_ST" ]; then ok "源码仓干净"
+else bad "源码仓有未提交改动："; echo "$SRC_ST" | sed 's/^/         /'; fi
 
 if [ "$OFFLINE" = "0" ]; then
   echo
   echo "=============================================="
   echo " 3. 与远端是否同步"
   echo "=============================================="
-  L=$(git -C "$SRC" rev-parse HEAD 2>/dev/null | tr -d '\r')
-  R=$(git -C "$SRC" ls-remote origin main 2>/dev/null | awk '{print $1}' | tr -d '\r')
-  if [ -z "$R" ]; then warn "拿不到远端（离线？）"
-  elif [ "$L" = "$R" ]; then ok "源码仓 与 origin/main 一致（$(echo "$L" | cut -c1-7)）"
-  else bad "源码仓 本地 $(echo "$L" | cut -c1-7) ≠ 远端 $(echo "$R" | cut -c1-7)（需要 push 或 pull）"; fi
+  # 同上一段：本脚本没有 set -e，不写 set +e / set -e 配对。
+  L=$(git -C "$SRC" rev-parse HEAD 2>/dev/null)
+  L_RC=$?
+  L=$(printf '%s' "$L" | tr -d '\r')
+  if [ "$L_RC" -ne 0 ] || [ -z "$L" ]; then
+    # 非仓库时 rev-parse 也失败。不单独判会把「没仓库」混成「本地为空」，
+    # 后面那句「本地 ≠ 远端」就成了误导性结论。
+    bad "拿不到本地 HEAD（不是 git 仓库，或 HEAD 未指向任何提交）"
+  else
+    R=$(git -C "$SRC" ls-remote origin main 2>/dev/null | awk '{print $1}' | tr -d '\r')
+    if [ -z "$R" ]; then warn "拿不到远端（离线？）"
+    elif [ "$L" = "$R" ]; then ok "源码仓 与 origin/main 一致（$(echo "$L" | cut -c1-7)）"
+    else bad "源码仓 本地 $(echo "$L" | cut -c1-7) ≠ 远端 $(echo "$R" | cut -c1-7)（需要 push 或 pull）"; fi
+  fi
 fi
 
 echo

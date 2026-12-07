@@ -10,26 +10,36 @@ import java.io.File
  * 目录布局（都在 App 私有目录内，无需存储权限）：
  * ```
  * <filesDir>/dsh/
- *   rootfs/            解压后的 proot Linux rootfs（Ubuntu-arm64 或 Alpine-arm64），所有实例共享
- *   proot/             assets 方案的 proot 二进制解压目录（推荐走 jniLibs，见 DshBootstrap）
+ *   rootfs/            解压后的 proot Linux rootfs，所有实例共享。
+ *                      发行版/版本以 assets 内 `rootfs/version` 为准（当前是 Debian bookworm 派生），
+ *                      别在这里写死某个发行版名 —— 换底座时那行注释不会跟着改。
+ *   proot/             assets 方案的 proot 二进制解压目录（推荐走 jniLibs，见 DshBootstrap；
+ *                      方案 B 下这里只剩 PLACEHOLDER，真二进制在 jniLibs）
  *   scripts/           setup-node-dsh.sh / start-dsh.sh
- *   npm-cache/         所有实例共享的 npm 缓存（重复安装 dsh 不再重新下载 ~300MB）
- *   logs/runtime.log   运行日志（DshLogBus 落盘，1MB 截断）
+ *   npm-cache/         所有实例共享的 npm 缓存（经 NPM_CONFIG_CACHE 指给容器内的 npm，
+ *                      重复安装同一版本不必重下依赖树）
+ *   logs/runtime.log   运行日志（DshLogBus 落盘）。⚠️ **不是**固定 1MB 上界：轮转要先读全文，
+ *                      峰值内存随文件实际体积增长，见 DshLogBus.rotateIfTooBig 的 KDoc。
  *   instances/         每个 dsh 实例一个子目录，互相隔离
  *     <instanceId>/
- *       node_modules/   该实例安装的 @deepseek-ai/dsh 及依赖（约 300MB）
+ *       node_modules/   该实例安装的 @deepseek-ai/dsh 及依赖
  *       package.json
  *       home/           DSH_HOME：会话、配置、profile、免登录 cookie
  *       workspace/      agent 的工作目录（proot 内 chdir 到这里）
  *       dsh.pid         运行中的 proot 进程 pid（用于清理孤儿进程）
  *   instances.json     实例清单元数据（DshInstances 持久化）
  * <cacheDir>/dsh/
- *   tarballs/         下载中的 npm tarball 临时文件
+ *   tarballs/          **当前没有写入方**：本对象会把它 mkdirs 出来，但启动器自己不解压 npm
+ *                      tarball（安装一律交给容器内的 `setup-node-dsh.sh`）。保留定义是给将来
+ *                      自带下载器留位 —— 别据此推断"这里会有下载中的临时文件"。
  *   tmp/              proot / rootfs 内 /tmp 的宿主目录
  * ```
  *
  * 说明：真正在 rootfs 内的绝对路径由 proot 的 -w/-r/--bind 决定，
  * 这里存的是安卓文件系统里的宿主路径（会通过 proot bind 暴露给 rootfs）。
+ *
+ * ⚠️ 各目录的**体积不在本文件里许诺**：`node_modules` 与 npm 缓存的大小随 dsh 版本与依赖树变化。
+ *   空间门槛的唯一权威是 [com.dsh.core.DshBootstrap.requiredFreeBytes]（那里有实测出处）。
  */
 object DshPaths {
 
@@ -69,14 +79,40 @@ object DshPaths {
     lateinit var TMP_DIR: String
         private set
 
-    /** 是否已完成 [loadPaths]（避免未初始化就访问 lateinit） */
+    /**
+     * [loadPaths] **跑过没有** —— 注意不是"目录可用不可用"。
+     *
+     * 语义刻意定得这么窄：它存在的目的是让 [com.dsh.core.DshInstances] / [com.dsh.core.DshLogBus]
+     * 那些守卫能在 JVM 单测（没有 Android Context、从不调 [loadPaths]）里安全地跳过磁盘访问，
+     * 而不是判断"目录建出来了"。判"可用"请用 [isUsable]。
+     *
+     * ⚠️ [loadPaths] 里 mkdirs 失败时**仍然会把它置 true**（失败只走返回值）。所以读它为 true
+     *    **不蕴含**下面那些 `lateinit` 路径指向的目录真实存在。
+     */
     var isLoaded: Boolean = false
         private set
 
     /**
      * 初始化所有路径并创建目录。
+     *
      * @return 创建失败时的可读原因（成功为 null）。失败要显式告诉用户，而不是等到后面
      *         在 proot 里抛一堆看不懂的错（磁盘满/权限异常等）。
+     *
+     * ## 调用方必须看返回值 —— 这是本函数唯一的失败通道
+     *
+     * 函数本身**不抛**：失败只进返回值。所以"调了就算成功"是错的用法。冷启动链上有一条
+     * 结构性缺口：[com.tungsten.fcl.FCLApp] 的 `initStep(String, Runnable)` 收的是 `Runnable`，
+     * **没有地方放返回值**，于是主链路这一次调用的失败被丢弃（它只捕 Throwable）。后果是
+     * mkdirs 失败后 [isLoaded] 照样为 true，各处 `if (!isLoaded)` 守卫全部放行，故障被推迟到
+     * proot 里表现为"找不到脚本"。要真正修它得改 FCLApp 的调用形状（不在本文件职责内）。
+     *
+     * ## 幂等与副作用
+     *
+     * 可反复调用（多个 Activity 的 onCreate 都会调）：路径字段按 context 重算、目录 mkdirs 幂等。
+     * 末尾会 [DshLogBus.attachFile]，同样幂等（同一路径不重复做截断 IO）。
+     *
+     * ⚠️ `context.filesDir` / `context.cacheDir` 在存储未挂载时会**抛**（这是本函数唯一会抛的来源，
+     *   在 [isLoaded] 被置位**之前**）—— 那正是冷启动链要把每一步单独包住的理由。
      */
     @JvmStatic
     fun loadPaths(context: Context): String? {
@@ -103,7 +139,22 @@ object DshPaths {
         return if (failed.isEmpty()) null else failed.joinToString(", ")
     }
 
-    /** 未初始化时的兜底：返回 false 而不是抛 UninitializedPropertyAccessException */
+    /**
+     * [ROOT_DIR] 指向的目录**真的存在**吗 —— 与 [isLoaded] 的分工是"可用"vs"跑过"。
+     *
+     * ⚠️ 它**不能**替代 [isLoaded] 做"未初始化兜底"，两者不可互换：
+     * - [isLoaded] 为 false 时本函数返回 false，**不抛**（`&&` 短路，不会碰 `lateinit`）；
+     * - 但 [isLoaded] 为 true 而 `ROOT_DIR` **没被赋过值**时，本函数会抛
+     *   `UninitializedPropertyAccessException`。这条路径是真实存在的：JVM 单测靠反射只把
+     *   `isLoaded` 置 true（例如 `DshInstancesPersistenceTest` / `R31Fix227Test`），`ROOT_DIR`
+     *   不一定设。所以**给生产代码当守卫用它时，要确认 `isLoaded` 为 true 一定伴随 `ROOT_DIR` 已赋值**
+     *   （只有走 [loadPaths] 才有这个保证）。
+     *
+     * 目前**无调用点**：它是为"mkdirs 失败仍置 isLoaded"这个缺口准备的安全网（见 [isLoaded] 的
+     * ⚠️），但接线要改 main 侧全部 7 处 `DshPaths.isLoaded` 判断（6 处 `if (!…)` 提前返回 +
+     * 1 处 `if (…)` 分支）的语义边界，属行为变更，尚未做。别以为是死代码
+     * 就删掉 —— 它是那个缺口的现成判据。
+     */
     fun isUsable(): Boolean = isLoaded && File(ROOT_DIR).isDirectory
 
     /**
@@ -127,8 +178,9 @@ object DshPaths {
      * 某实例的根目录。
      *
      * ★ F1（R31）：`File(parent, child)` **不解析也不拒绝** `..`，原样拼接时含 `../` 的 id 在操作
-     *   系统层面会越出 [INSTANCES_DIR]（本文件其余 7 个实例作用域路径全由本函数派生）。合法分量
-     *   **行为完全不变**；越界形态折回本目录内且**不抛异常** —— 清单被手工改坏时让界面还能打开。
+     *   系统层面会越出 [INSTANCES_DIR]（本文件中所有实例作用域路径都由本函数派生 —— 别在这里
+     *   绕过它另拼一份）。合法分量**行为完全不变**；越界形态折回本目录内且**不抛异常** ——
+     *   清单被手工改坏时让界面还能打开。
      */
     fun instanceDir(instanceId: String): File = File(INSTANCES_DIR, safeInstanceDirName(instanceId))
 
@@ -137,8 +189,10 @@ object DshPaths {
      *
      * ★ R49 / BL-251：这个函数的存在就是为了**消灭第二份拼接**。
      *
-     * 改造前两处各自拼一遍（`DshRuntime.kt:972`、`DshInstaller.kt:1119`），用的是**裸
+     * 改造前各调用点自己拼一遍（`DshRuntime` / `DshInstaller` 都拼过），用的是**裸
      * `instance.id`**；而宿主侧所有路径都过 [safeInstanceDirName]（把 `/` `\` `NUL` 折成 `_`）。
+     * 现在它们都收敛到本函数；`R49InstallPathDivergenceTest` 用源码断言钉住"必须走本函数"，
+     * 别改回裸拼。
      *
      * 正常 id（`inst-<ms>-<seq>-<hex>`）下两者一致，所以这个缺陷长期不可见。但
      * [com.dsh.core.DshInstances] 收编孤儿目录时用 `id = it.name` 直接接受目录名，
@@ -154,7 +208,7 @@ object DshPaths {
      * `weird_name`，两边对不上、极难诊断。
      *
      * 现在 guest 侧也过 [safeInstanceDirName]：**宿主与 guest 共用同一个折叠函数**，不可能再漂。
-     * 而 `ProotCommand.kt:186` 的 bind 是 `--bind=<宿主 ROOT_DIR>:/opt/dsh` —— bind 的是
+     * 而 [com.dsh.core.ProotCommand.build] 的 bind 是 `--bind=<宿主 ROOT_DIR>:/opt/dsh` —— bind 的是
      * 宿主目录树，所以 guest 侧看到的名字本来就是宿主侧折叠后的文件名，改后反而**更正确**。
      */
     fun instanceGuestDir(instanceId: String): String =
@@ -217,8 +271,13 @@ object DshPaths {
      *   解析**按 `lib/bin.js`** 判目录 —— 一份"有 package.json、没有 lib/bin.js"的半棵树在本函数
      *   眼里是"有"，在脚本眼里是"没有"（于是回退预装）。这条错位就是"卡片说就绪、启动跑起来
      *   却是另一份包"的来源。fix12 起**启动路径不再用它**，改用 `resolveLaunchTarget`
-     *   （由 W3 波次实现，判定与 `DshInstances.planRepair` 严格同口径）；本函数保留给"安装预算 /
-     *   旧调用点"等只想要"有没有包"的场合。
+     *   （判定与 `DshInstances.planRepair` 严格同口径）。
+     *
+     * ⚠️ 现存调用点**只剩一个生产用途**：`DshInstaller` 判"这次安装到底把包装到了哪棵树"
+     *   （先看脚本回报的 `source=preinstalled`，命中才用本函数取那棵预装树）。**安装空间预算
+     *   （`nodeModulesBudgetBytes`）刻意不用它** —— 那里用 [ownDshDir] 单独判，因为本函数会
+     *   回退预装、拿它算预算会把"要自己下载"误判成"已经有包了"。
+     *   别把这两处又合并回去：它们要回答的是两个不同问题（"包在哪" vs "要下多少"）。
      */
     fun effectiveDshDir(instanceDir: File, rootfsDir: File): File {
         val inInstance = File(instanceDir, INSTANCE_DSH_REL)

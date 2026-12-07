@@ -63,6 +63,40 @@ class ProotProcessExecutor(
             notifyLine(onLine, describeRunFailure(e))
             return -1
         }
+
+        /**
+         * 诊断行的**唯一出口**：写日志失败不许反过来毁掉调用方。
+         *
+         * 为什么需要它：本文件的诊断全在信号/强杀路径上，而那些调用点分布在
+         * [ProotProcessExecutor.terminate]、[ProotProcessExecutor.destroyActive] 与 [ProotRunner.start]。
+         * 其中**两处**原本裸调 [DshLogBus.append]（`terminate` 里 `SIGQUIT skipped` 与 `cancel: no pid`
+         * 那两行）；另几处虽写成
+         * `runCatching { … }.onFailure { append(...) }`，但那个 runCatching 兜的是
+         * **sendSignal / destroy / destroyForcibly**，`onFailure` 的 lambda 本身没有任何保护 ——
+         * 在 lambda 里再抛一次，异常照样穿出当前线程。
+         * 复验"哪两处是裸的"（看修复前的整段 terminate，缩进自己判断：裸调不在任何 `.onFailure`
+         * 体内）：`git show HEAD:FCL/src/main/java/com/dsh/core/ProotProcessExecutor.kt | sed -n '276,325p'`。
+         *
+         * 代价（这才是必须写下来的部分）：[ProotProcessExecutor.terminate] 是从
+         * `dsh-proot-watchdog`（超时终止）与 `dsh-proot-kill`（升级强杀）两条守护线程里被调用的。
+         * 线程上抛 = 未捕获异常 = `CrashReporter` 装的 default handler ⇒ `killCurrentProcess()`
+         * ⇒ **整个 App 被终止**，代价远大于"这一次取消失败"。
+         *
+         * 局限（别把它当"消灭失败"）：[DshLogBus.append] 在当前实现下**不主动抛** ——
+         * 该文件没有 `require` / `check` / `error`，append 路径是
+         * `stamp(stamp = SimpleDateFormat(ThreadLocal) + escapeLineBreaks(sanitize))` +
+         * `synchronized(lock) { 三个 ArrayList 追加 + 环形裁剪 }` + `scheduleFlush()`，
+         * 没有显式抛点。所以这层保护**今天不会触发**；它防的是 OOM 类错误，以及将来有人往
+         * append 里加断言后把整条终止链一起带崩。真实失败语义仍由各自的调用方表达
+         * （[run] 的返回码 / 上层 stop 的存活复核）。
+         * 复验"没有 require/check/error"（应为空输出）：
+         * `grep -nE "require\\(|check\\(|error\\(" FCL/src/main/java/com/dsh/core/DshLogBus.kt`；
+         * 复验 append 路径的加工链：`grep -n "fun append(\\|private fun stamp\\|private fun sanitize" FCL/src/main/java/com/dsh/core/DshLogBus.kt`。
+         */
+        @JvmStatic
+        fun appendQuietly(line: String) {
+            runCatching { DshLogBus.append(line) }
+        }
     }
 
     override fun run(
@@ -158,6 +192,27 @@ class ProotProcessExecutor(
                         //   事实就此消失（Java 并发约定的硬要求）。当前这条线程跑一次就退出、恢复与否
                         //   都不改变行为，但留下一个裸 `catch { }` 会让后来者以为"不恢复是允许的"。
                         Thread.currentThread().interrupt()
+                    } catch (t: Throwable) {
+                        // ★ T-40：这条线程上抛 = 未捕获异常 = CrashReporter 的 default handler
+                        //   ⇒ killCurrentProcess() ⇒ **整个 App 被终止**。terminate 里唯一已知的
+                        //   抛点是末尾 `Thread{}.start()`（OOM，见 destroyActive 的注释）：后果从
+                        //   "这一次超时没杀掉"升级成"用户正在用的 App 消失"。
+                        //
+                        //   兜 `Throwable` 而不是 `Exception`：OOM 正是这里预期的抛点类型。
+                        //   顺序是 **先** InterruptedException **再** Throwable：中断语义要单独留一条，
+                        //   否则它会被下面这条一起吞掉、连同"恢复标志"这条规范一起消失。
+                        //
+                        //   代价（不写下来就成了"过度防御"）：这里吞掉了本可以传给主线程的异常。
+                        //   所以**必须留痕**且不能声称结果 —— 只记录"超时已判定、终止没走完"，
+                        //   超时结论仍按 [TIMEOUT_EXIT_CODE] 返回（DshInstaller 依赖这个值翻译文案）。
+                        //   也不在这里补一次同步 destroyForcibly：首个信号（SIGQUIT 或 destroy）在
+                        //   [terminate] 开头就已发出，这里缺的只是"等宽限后强杀"的升级；补同步强杀
+                        //   会改掉"先礼后兵"的时序，那是另一张单的事。
+                        appendQuietly(
+                            "[proot] watchdog: terminate threw (pid=${active.pid}, " +
+                                "tag=${active.tag ?: "<none>"}): ${t.javaClass.simpleName}: ${t.message}; " +
+                                "termination did NOT complete, timeout result still $TIMEOUT_EXIT_CODE"
+                        )
                     }
                 }.apply { isDaemon = true; name = "dsh-proot-watchdog"; start() }
             } else null
@@ -215,7 +270,7 @@ class ProotProcessExecutor(
     fun destroyActive(tag: String? = null) {
         // 取快照本身也保住"destroyActive 永不抛出"（旧实现里它在 runCatching 范围内）。
         val snapshot = runCatching { synchronized(this) { actives.toList() } }.getOrElse { e ->
-            runCatching { DshLogBus.append("[proot] destroyActive: snapshot failed: ${e.message}") }
+            appendQuietly("[proot] destroyActive: snapshot failed: ${e.message}")
             return
         }
         // ★ round31 / slice-04 eh-05：异常边界从"整轮循环之外"挪到"每条进程之内"。
@@ -232,12 +287,10 @@ class ProotProcessExecutor(
                 // fix12（C-11 留痕）的延续：异常仍被吞（取消是 best-effort，**不返回结论** ——
                 // "返回时进程是否已死"在这里是未知，给出取值就是伪造结论）。但归因必须带 pid 与 tag：
                 // 旧的一行 `destroyActive failed` 无法定位是哪条炸的、哪几条被跳过。
-                runCatching {
-                    DshLogBus.append(
-                        "[proot] destroyActive: terminate failed for pid=${a.pid} " +
-                            "tag=${a.tag ?: "<none>"}: ${e.message}; continuing with remaining processes"
-                    )
-                }
+                appendQuietly(
+                    "[proot] destroyActive: terminate failed for pid=${a.pid} " +
+                        "tag=${a.tag ?: "<none>"}: ${e.message}; continuing with remaining processes"
+                )
             }
         ) { a ->
             // tag 过滤语义不变（见 [ProotTermination.tagMatches]）：传 null 杀全部，传 instanceId 只杀它。
@@ -277,7 +330,9 @@ class ProotProcessExecutor(
                     runCatching { android.os.Process.sendSignal(active.pid.toInt(), ProotTermination.SIGQUIT) }
                         .onFailure { e ->
                             // ★ fix12（E3-N-6）：发不出去不许静默 —— 否则"取消成功"只是个假象。
-                            DshLogBus.append(
+                            //   ⚠️ 这个 lambda 本身在 runCatching 之外 ⇒ 必须走 appendQuietly（见它的注释：
+                            //   这里是 dsh-proot-kill / dsh-proot-watchdog 线程，抛出去会杀整个 App）。
+                            appendQuietly(
                                 "[proot] sendSignal(SIGQUIT) failed for pid=${active.pid}: ${e.message}; " +
                                     "falling back to destroyForcibly"
                             )
@@ -285,11 +340,11 @@ class ProotProcessExecutor(
                 } else {
                     // 复核不过（没有标记 / cmdline 读不到 / 标记不匹配）：不发 SIGQUIT，退化为 destroy()。
                     runCatching { p.destroy() }.onFailure { e ->
-                        DshLogBus.append(
+                        appendQuietly(
                             "[proot] destroy() failed for pid=${active.pid}: ${e.message}"
                         )
                     }
-                    DshLogBus.append(
+                    appendQuietly(
                         "[proot] SIGQUIT skipped for pid=${active.pid}: identity unverified; degrade to destroy()"
                     )
                 }
@@ -299,9 +354,9 @@ class ProotProcessExecutor(
                 // ★ fix12（E3-N-6 / C-11）：这一支过去完全无痕 —— 而它恰恰是真机常态
                 //   （pid 解析三条路全失败）。`destroy()` 对 proot 装死，所以必须留一行，
                 //   让"取消了但 npm 还在写盘"有据可查。S9 的验收文案就是这一行。
-                DshLogBus.append("[proot] cancel: no pid, degrade to destroy()")
+                appendQuietly("[proot] cancel: no pid, degrade to destroy()")
                 runCatching { p.destroy() }.onFailure { e ->
-                    DshLogBus.append("[proot] destroy() failed (no pid): ${e.message}")
+                    appendQuietly("[proot] destroy() failed (no pid): ${e.message}")
                 }
             }
         }
@@ -314,8 +369,10 @@ class ProotProcessExecutor(
                     // 最后手段 destroyForcibly()=SIGKILL。proot 被 SIGKILL 时来不及 kill_all_tracees，
                     // rootfs 内的 node 可能存活 —— 那条按 pid 文件收 node 的兜底在 DshRuntime（本文件管不到）。
                     runCatching { p.destroyForcibly() }.onFailure { e ->
-                        // ★ fix12（C-11）：守护线程里的失败过去同样无痕（E3 第三节倒数第二行）
-                        DshLogBus.append(
+                        // ★ fix12（C-11）：守护线程里的失败过去同样无痕（E3 第三节倒数第二行）。
+                        //   ⚠️ 这条线程（dsh-proot-kill）上抛同样是"整个 App 被 CrashReporter 杀掉"，
+                        //   所以 lambda 内必须走 appendQuietly（理由见它的 KDoc）。
+                        appendQuietly(
                             "[proot] destroyForcibly() failed for pid=${active.pid}: ${e.message}"
                         )
                     }
@@ -962,6 +1019,33 @@ object ProotRunner {
         //   proot 自己已经在集合里了，差集永远为空 → 又回到拿不到 pid 的老问题。
         val preExisting = snapshotChildPids()
         val process = spec.toProcessBuilder().start()
+        // ★ T-40：与一次性路径的 BL-001（见 [run] 里 `runCatching { p.outputStream.close() }`）
+        //   对齐 —— 这里过去**不关子进程 stdin**，于是 ProcessBuilder 默认给的 PIPE 写端被本进程
+        //   一直握着，直到这条长驻进程退出（可能是一整天）。两个后果：
+        //
+        //   1. **子进程永远看不到 stdin 的 EOF**。实测（JDK ProcessBuilder，子进程 `sh -c 'read line; …'`
+        //      阻塞在 read(0)）：不关写端 → 3 秒超时后**仍阻塞**、被杀；start 后立刻 close →
+        //      子进程当轮就读到 EOF 并退出（`read` 返回非 0），耗时从"永不返回"变成"秒内返回"。
+        //      复验：用同样的 ProcessBuilder 跑上面两条分支，看 3 秒内 waitFor 是否返回。
+        //      rootfs 内的 `start-dsh.sh` 把 node 的 stdout/stderr 重定向进日志文件，**stdin 没有
+        //      重定向** ⇒ node（以及它 fork 的任何子进程）继承 proot 的 stdin，也就是这条永不关闭的
+        //      管道。同仓库 `setup-node-dsh.sh` 的注释记着这个形态在 apt 上的代价："waits for stdin
+        //      that never comes，整条安装挂住直到 30 分钟看门狗来杀"（那里只靠
+        //      `DEBIAN_FRONTEND=noninteractive` 兜着；而 run() 那条路径早已用 BL-001 从根上换掉这个前提）。
+        //      代价说清楚：关掉写端后，任何真的读 stdin 的 guest 进程会从"永久挂住"变成"立刻拿到 EOF"。
+        //      方向是对的（挂住 = 用户只看到超时、没有任何线索），但这是行为改变，不是纯净化。
+        //   2. 一个管道写端 FD 泄漏到任务生命周期末（运行路径无上限）。
+        //
+        //   为什么是 runCatching 而不是裸调：close() 会 flush/写系统调用，管道对端已死时可能抛
+        //   IOException；而这条路径的唯一职责是"把子进程启动起来"，一个关闭写端的失败不该让
+        //   上层（DshRuntime 的 try/catch → State.Failed）误判成"proot 启动失败"。失败留一行诊断。
+        runCatching { process.outputStream.close() }.onFailure { e ->
+            // appendQuietly 在 ProotProcessExecutor 的 companion 里（同一份"诊断不许反过来把
+            // 调用方带崩"的规范），本 object 够不到未限定的名字，必须写全。
+            ProotProcessExecutor.appendQuietly(
+                "[proot] start: closing child stdin failed: ${e.javaClass.simpleName}: ${e.message}"
+            )
+        }
         // fix2 / BL-027：身份标记取 spec.argv 里现成的 INSTANCE_DIR 项，供全扫路径做 cmdline
         // 身份匹配（启动路径的 argvEnv 由 DshRuntime 注入 INSTANCE_DIR；自检路径没有 → 空串退化）。
         val handle = Handle(process, preExisting, identityMarkerFromArgv(spec.argv))
