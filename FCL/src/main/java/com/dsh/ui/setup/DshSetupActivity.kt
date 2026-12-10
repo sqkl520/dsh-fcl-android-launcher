@@ -423,7 +423,8 @@ class DshSetupActivity : FCLActivity() {
             return
         }
 
-        // 自检：真正在 proot 里跑一遍最小链路（probe.sh 9 项），把问题拦在进首页之前
+        // 自检：真正在 proot 里跑一遍最小链路（probe.sh 12 个 reportCritical 调用点、8 项 critical
+        // 检查 + 2 项非 critical 的 sandbox 项），把问题拦在进首页之前
         withContext(Dispatchers.Main) {
             stepBindings[3]?.let { setStepState(it, R.string.dsh_setup_state_running) }
         }

@@ -742,6 +742,81 @@ vc 1 1 125 full      # bwrap 能用就不用管 landlock
 vc 1 0 0   partial   # 只有 landlock
 vc 1 0 125 none      # 两个都不行（本项目目标设备就是这种）
 vc 1 0 na  none      # landlock launcher 都没找到
+vc 1 1 0   full      # 两个都可用，bwrap_ok 优先
+vc 1 0 1   none      # 普通非零失败码（非 125）同归 none
+vc 1 0 ''  none      # 空串脏值防御
+vc 0 0 na  unknown   # probe_ok=0 组合里 ll_rc=na 的格子
+
+# --------------------------- 13. start-dsh.sh：sandbox-probe 端到端（缓存文件落盘）
+# P0 计划 §1：verdict 与 4 个新键（userns/bwrap_ok/probe_ok/verdict）是本轮的新产出，
+# §12 只钉了**判据函数**（sandbox_verdict 收三个参数），没钉**脚本真把它写进缓存**。
+# 端到端构造：复用第 3/4 组的基建（桩 node + 装好的实例树），真跑到 READY，然后读缓存文件。
+#
+# ★ 断言值域而非具体值：桩环境下 bwrap 大概率 absent → bwrap_ok=0，landlock-run 找不到
+#   → verdict=none；但桩 PATH 里若真有 bwrap（理论上可能），absent 分支就不是必然 ——
+#   钉"值域合法 + probe_ok=1 + 键齐全"这三件脚本**无论环境如何都必须做对**的事更稳。
+# ★ .sandbox-probe 写在 $DSH_HOME（= $INSTANCE_DIR/home，:76 默认值）下。
+echo
+echo "== 13. start-dsh.sh：sandbox-probe 端到端（READY 后缓存文件 10 键齐）=="
+I13="$SANDBOX/inst-sandbox"
+mkdir -p "$I13/node_modules/@deepseek-ai/dsh/lib"
+echo '{"name":"@deepseek-ai/dsh","version":"0.1.5-rc.2"}' \
+  > "$I13/node_modules/@deepseek-ai/dsh/package.json"
+echo "// stub" > "$I13/node_modules/@deepseek-ai/dsh/lib/bin.js"
+LOG13="$SANDBOX/start-sandbox.log"
+( cd "$I13" && exec env TMPDIR="$SANDBOX" INSTANCE_DIR="$I13" PORT=0 READY_TIMEOUT=15 \
+    "$SH_BIN" "$SCRIPT_DIR/start-dsh.sh" > "$LOG13" 2>&1 ) &
+BG13=$!
+track_bg "$BG13"
+i=0
+while [ $i -lt 60 ]; do
+  grep -q 'READY url=' "$LOG13" 2>/dev/null && break
+  sleep 0.25; i=$((i+1))
+done
+stop_instance "$BG13" 5 "$I13/dsh-node.pid"
+if kill -0 "$BG13" 2>/dev/null; then bad "sandbox-probe 用例结束后实例仍存活（进程泄漏）"; fi
+grep -q 'READY url=' "$LOG13" && ok "实例就绪（端到端前置成立）" || { bad "实例未就绪，缓存断言全部无效"; sed 's/^/    | /' "$LOG13"; }
+grep -q 'sandbox-probe: done' "$LOG13" && ok "探测段跑完（sandbox-probe: done）" || bad "探测段没有跑完（缓存可能不存在）"
+
+CACHE13="$I13/home/.sandbox-probe"
+if [ -f "$CACHE13" ]; then
+  ok "缓存文件已落盘（$CACHE13）"
+  grep -qx 'probe_rev=4' "$CACHE13" && ok "缓存 probe_rev=4" || bad "缓存缺 probe_rev=4（PROBE_REV 未升或没写进缓存）"
+  _v13=$(grep '^verdict=' "$CACHE13" 2>/dev/null | cut -d= -f2)
+  case "$_v13" in
+    full|partial|none|unknown) ok "verdict 值域合法（$_v13）" ;;
+    *) bad "verdict 缺失或非法（'$_v13'）—— 半截缓存或判据没写" ;;
+  esac
+  grep -qx 'probe_ok=1' "$CACHE13" && ok "probe_ok=1（探测段真跑完了，不是静默失效）" || bad "probe_ok != 1（裁决 #1 的静默失效形态：UI 会全体卡「暂无隔离级别数据」）"
+  if grep -q '^bwrap_ok=' "$CACHE13" && grep -q '^userns=' "$CACHE13"; then
+    ok "userns / bwrap_ok 新键齐（10 键缓存）"
+  else
+    bad "缓存缺 userns 或 bwrap_ok（6 键旧格式，UI 判据拿不到合取输入）"
+  fi
+  # 探测段自身的关键 echo 行必须原样保留（R49LogBusFixTest 逐字钉了它们进 ERROR 分档）
+  grep -q 'bwrap=absent\|bwrap=present' "$LOG13" && ok "bwrap 探测 echo 行仍在日志" || bad "bwrap 探测 echo 行消失（R49 分档依据被破坏）"
+else
+  bad "缓存文件不存在（探测段没跑或写文件失败）"
+fi
+
+# probe.sh 的 sandbox 项是桩 node 执行不到的 JS（裁决 #5：`node "$CHK"` 落 *) exit 0），
+# 自检侧只能静态断言脚本内容：bwrap 一处调用，landlock 两处（not found / probe rc），
+# 全部走 report 不走 reportCritical。
+# ★ 计划文档写的「grep -c = 2」与代码现实不符（实测 3：landlock 分两个分支各 report 一次），
+#   按代码现实钉：bwrap 恰 1 + landlock 恰 2 = 总 3，少一个都是项被删。
+SB_COUNT=$(grep -c "report('sandbox\." "$SCRIPT_DIR/probe.sh" 2>/dev/null)
+SB_BWRAP=$(grep -c "report('sandbox.bwrap'" "$SCRIPT_DIR/probe.sh" 2>/dev/null)
+SB_LL=$(grep -c "report('sandbox.landlock'" "$SCRIPT_DIR/probe.sh" 2>/dev/null)
+if [ "$SB_COUNT" = "3" ] && [ "$SB_BWRAP" = "1" ] && [ "$SB_LL" = "2" ]; then
+  ok "probe.sh 静态断言：sandbox 项齐（bwrap 1 + landlock 2 处调用）"
+else
+  bad "probe.sh 的 sandbox 调用点 = 总 $SB_COUNT / bwrap $SB_BWRAP / landlock $SB_LL（期望 3/1/2）"
+fi
+if grep -q "reportCritical('sandbox\." "$SCRIPT_DIR/probe.sh" 2>/dev/null; then
+  bad "probe.sh 出现 reportCritical('sandbox.*（失败会进 critical 计数、挡准备流程，判据漂移）"
+else
+  ok "probe.sh sandbox 项全部走 report()（非 critical 语义保持）"
+fi
 
 echo
 echo "==== 结果: PASS=$PASS FAIL=$FAIL ===="

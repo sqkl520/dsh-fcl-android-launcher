@@ -30,6 +30,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.Lifecycle
@@ -39,7 +40,11 @@ import com.dsh.core.subresourceOriginAllowed
 import com.dsh.core.DshInstances
 import com.dsh.core.DshLogBus
 import com.dsh.core.DshRuntime
+import com.dsh.core.SandboxLevel
+import com.dsh.core.SandboxVerdict
 import com.dsh.core.UrlScanner
+import com.dsh.core.readSandboxVerdict
+import com.dsh.core.sandboxAckNeeded
 import com.dsh.core.webUrlOrNull
 import com.dsh.fcl.androidlauncher.R
 import com.tungsten.fcllibrary.component.FCLActivity
@@ -93,6 +98,15 @@ class DshWebViewActivity : FCLActivity() {
 
     /** 首次引导标记的前缀：后面拼实例 id（拿不到实例时拼 "global"） */
     private val KEY_FIRST_RUN_HINT = "dsh_key_first_run_hint_"
+
+    /**
+     * 沙箱缺失确认标记的前缀：后面拼实例 id，值为**该结论的 rev**（[SandboxVerdict.rev]）。
+     * 与 KEY_FIRST_RUN_HINT 同存 "launcher" 偏好、同一条"先写标记再弹"的防叠框纪律；
+     * 值存 rev 而非布尔：结论重算过（PROBE_REV 变了）才值得让用户再面对一次。
+     * （声明在 [Companion]：本行是新增行，ktlint property-naming 只放行 const ——
+     *  上面 KEY_FIRST_RUN_HINT 那种类级 `private val X` 写法是存量、不在门禁范围内。）
+     */
+    private val sandboxAckKeyPrefix = "dsh_sandbox_ack_"
 
     private lateinit var webView: WebView
     private var loadedUrl: String? = null
@@ -374,6 +388,18 @@ class DshWebViewActivity : FCLActivity() {
         // 外壳被拉到前台；重开=同一 WebView resume，不再冷载 SPA）。仅「停止」按钮除外。
         findViewById<View>(R.id.btn_back).setOnClickListener { bringShellToFront() }
 
+        // 无沙箱横幅（render 的 Running 分支驱动显隐）：点击去外壳的设置 tab。
+        // ★ intentForTab 只切外层 tab、无内层子页 extra —— 落在设置 tab 默认页，可接受；
+        //   精确落「沙箱与隔离」子页需新增 extra（P0 不做）。文案在 render 里按需 setText。
+        findViewById<View>(R.id.sandbox_banner).setOnClickListener {
+            startActivity(
+                com.dsh.ui.shell.DshMainActivity.intentForTab(
+                    this,
+                    com.dsh.ui.shell.DshShellHost.TAB_SETTINGS
+                )
+            )
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // BL-025：覆盖层开着时返回键先关覆盖层，再走原返回逻辑。
@@ -579,7 +605,12 @@ class DshWebViewActivity : FCLActivity() {
                 // ERR_WS_UPGRADE，看不出 cookie 到底存没存。只在可调试包里做。
                 if (BuildConfig.DEBUG && url != null) diagnoseDshCookie(url)
                 // 走到这里才算"界面真的出来了"（判据见 maybeShowFirstRunKeyHint 的注释）
-                if (isLoopback(url)) maybeShowFirstRunKeyHint()
+                if (isLoopback(url)) {
+                    // 无沙箱先弹确认框（盖在界面上，比 key hint 紧急一档）；
+                    // 弹了框本轮就跳过 key hint —— show() 立即返回，顺序连调会叠框不排队。
+                    val warned = maybeWarnNoSandbox()
+                    if (!warned) maybeShowFirstRunKeyHint()
+                }
             }
 
             override fun onReceivedError(
@@ -697,6 +728,48 @@ class DshWebViewActivity : FCLActivity() {
             .setPositiveButton(getString(R.string.dialog_positive), null)
             .create()
             .show()
+    }
+
+    /**
+     * 实例无沙箱隔离时弹一次确认框（本结论确认过就不再弹）。
+     *
+     * ## 判据（单一事实源在 [sandboxAckNeeded]，JVM 可测）
+     * 运行实例的探测结论是 NONE 且该结论的 rev 未确认过。UNKNOWN（缓存缺失/探测失败）
+     * **不弹** —— "暂无数据"不是"确认无隔离"，弹了就是拿猜测吓人；实例页的隔离级别行
+     * 与设置页的自检警告才是 UNKNOWN 的出口。
+     *
+     * ## 先写标记再弹（同 [maybeShowFirstRunKeyHint] 的防叠框纪律）
+     * 同一次加载里 `onPageFinished` 可能回调多次（重定向、重试），不先写会叠出两个框。
+     *
+     * ## 与 key hint 的顺序
+     * FCLAlertDialog.show() 立即返回，顺序连调两个 .show() 会**叠框**不排队 ——
+     * 弹沙箱框的本轮跳过 key hint。key hint 有实例级标记，下次 onPageFinished 仍会走到，
+     * 损失可接受，且免去回调链嵌套。
+     *
+     * 前置条件：DshPaths.loadPaths 已发生（FCLApp Application.onCreate 的 dshPaths 步骤
+     * 先于任何 Activity）—— [readSandboxVerdict] 读的 INSTANCES_DIR 是 lateinit。
+     */
+    private fun maybeWarnNoSandbox(): Boolean {
+        val id = DshRuntime.runningInstanceId() ?: return false
+        val v = readSandboxVerdict(id)
+        if (!sandboxAckNeeded(v.level, prefs.getString(sandboxAckKeyPrefix + id, null), v.rev)) return false
+        prefs
+            .edit()
+            .putString(sandboxAckKeyPrefix + id, v.rev)
+            .apply()
+        // 告警语义惯例：WARNING 档不存在（FCLAlertDialog.java:290-292 只有 ALERT/INFO），
+        // 崩溃提示（DshWebViewCompat :598）同款 ALERT。链式调用按 ktlint chain-method-continuation
+        // 的合规形态写（接收者单独一行、从 .Builder 起链）—— 本文件存量另有 25 处同违规，
+        // 但都在"只查新增行"的门禁之外，新增行必须合规。
+        FCLAlertDialog
+            .Builder(this)
+            .setAlertLevel(FCLAlertDialog.AlertLevel.ALERT)
+            .setTitle(getString(R.string.dsh_sandbox_none_title))
+            .setMessage(getString(R.string.dsh_sandbox_none_message))
+            .setPositiveButton(getString(R.string.dialog_positive), null)
+            .create()
+            .show()
+        return true
     }
 
     /**
@@ -949,6 +1022,21 @@ class DshWebViewActivity : FCLActivity() {
         }
         when (st) {
             is DshRuntime.State.Running -> {
+                // 无沙箱横幅：Running 分支入口处驱动（verdict 读盘在状态发射时执行一次，不进每帧）。
+                // ★ runningInstanceId()（不含 Stopping）而非 activeInstanceId()：Stopping 期
+                //   showLoading 面板铺满盖住一切，横幅随之消失是正确语义（"这个实例"已不在跑）。
+                val runningId = DshRuntime.runningInstanceId()
+                val noSandbox =
+                    runningId != null &&
+                        readSandboxVerdict(runningId).level == SandboxLevel.NONE
+                findViewById<TextView>(R.id.sandbox_banner).apply {
+                    if (noSandbox) {
+                        text = getString(R.string.dsh_sandbox_banner)
+                        visibility = View.VISIBLE
+                    } else {
+                        visibility = View.GONE
+                    }
+                }
                 val url = st.url
                 when {
                     url != null && loadedUrl != url -> {

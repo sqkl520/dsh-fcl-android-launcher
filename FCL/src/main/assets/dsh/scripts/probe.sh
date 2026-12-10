@@ -13,6 +13,8 @@
 #   5) npm                    插件安装依赖它
 #   6) 预装 dsh                bin.js 存在且能报出版本
 #   7) 原生模块 dlopen         .node 能被 Node 加载（插件扩展的前提）
+#   8) sandbox.bwrap           bwrap 存在且 userns 可用（**非 critical**：失败只进报告，不改退出码）
+#   9) sandbox.landlock        landlock-run 存在且 --probe 通过（**非 critical**，同上）
 #
 # ## 为什么输出是英文，而不是「脚本报 key、Kotlin 侧翻文案」
 # 这套输出会经 DshBootstrap.verifySync 进到自检对话框，是用户可见的；但它**不是**一条阶段名，
@@ -148,6 +150,30 @@ for (const p of candidates) {
   }
 }
 reportCritical('native.dlopen', dlOk, dlWhich || 'no testable .node found');
+
+// sandbox 非关键项：判据镜像 start-dsh.sh sandbox-probe 段（bwrap/userns :242-254、
+// landlock :256-285），单边改动 = 漂移。两项只反映 proot 内视角。
+// 走 report() 不走 reportCritical()：失败不进 critical 计数，不改 rc 与 dsh-probe-ok 语义。
+// bwrap 的 ok 必须是 present && userns 的合取（对应 start-dsh.sh 的 bwrap_ok 字段），
+// 不得退回 command -v bwrap 单判（那是"把不可用谎报成可用"）。
+let bwrapOk = false, bwrapExtra = 'bwrap absent';
+let br = cp.spawnSync('/bin/sh', ['-c', 'command -v bwrap']);
+if (br.status === 0) {
+  br = cp.spawnSync('/bin/sh', ['-c', 'unshare -U -r true']);
+  bwrapOk = br.status === 0;
+  bwrapExtra = bwrapOk ? 'present + userns ok' : 'present but userns DENIED';
+}
+report('sandbox.bwrap', bwrapOk, bwrapExtra);
+
+// 准备页时点实例 node_modules 尚不存在、argvEnv 为空，只有 /opt/dsh-preinstalled 候选
+// 存在（rootfs tarball 实证）；不要照抄 start-dsh.sh 的三候选 + find。
+const LL_BIN = preDir + '/node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/landlock-run';
+if (!fs.existsSync(LL_BIN)) {
+  report('sandbox.landlock', false, 'landlock-run not found');
+} else {
+  const ll = cp.spawnSync(LL_BIN, ['--probe']);
+  report('sandbox.landlock', ll.status === 0, 'probe rc=' + ll.status);
+}
 
 process.exit(critical === 0 ? 0 : 1);
 JSEOF

@@ -87,6 +87,25 @@
         <string name="dsh_instance_detail_tab_logs">日誌</string>
         <string name="dsh_instance_detail_tab_config">設定</string>
         <string name="dsh_instance_status_row">狀態</string>
+        <!-- 沙箱隔離級別（唯讀行）：值位由 start-dsh.sh 寫進實例目錄的 .sandbox-probe 快取決定。
+             _unknown 用兩態相容措辭：腳本不寫 verdict 的過渡期、探測失敗（probe_ok=0）、
+             以及設定頁「重新探測」刪快取後，這句都成立。 -->
+        <string name="dsh_sandbox_level_row">沙箱隔離</string>
+        <string name="dsh_sandbox_level_full">完整</string>
+        <string name="dsh_sandbox_level_partial">部分</string>
+        <string name="dsh_sandbox_level_none">無</string>
+        <string name="dsh_sandbox_level_unknown">暫無隔離級別資料</string>
+        <string name="dsh_sandbox_level_desc">無隔離時，實例內任何行程可讀本 App 全部私有檔案，包括明文 token 與 API Key</string>
+        <!-- 沙箱與隔離（啟動器設定頁分組 + 動作 + WebView 警告）。
+             _reprobe_done 帶佔位符（%1$d = 刪除的快取檔案數），已登記 DshResourceFormatTest.callSites。 -->
+        <string name="dsh_setting_group_sandbox">沙箱與隔離</string>
+        <string name="dsh_sandbox_reprobe">重新探測沙箱</string>
+        <string name="dsh_sandbox_reprobe_action">重新整理</string>
+        <string name="dsh_sandbox_reprobe_desc">刪除機器產生的探測快取。結果在實例下次啟動前消失：橫幅會清除、詳情頁顯示「暫無隔離級別資料」——這是預期行為，不是沙箱恢復</string>
+        <string name="dsh_sandbox_reprobe_done">已清除 %1$d 個實例的探測快取，下次啟動時會重新探測</string>
+        <string name="dsh_sandbox_none_title">無沙箱隔離</string>
+        <string name="dsh_sandbox_none_message">此裝置無法提供隔離：實例內的行程可讀本 App 的私有檔案。請勿在實例中執行不可信的程式碼。可在啟動器設定的「沙箱與隔離」裡重新檢查</string>
+        <string name="dsh_sandbox_banner">無沙箱：實例內命令以本應用身分執行，點擊前往設定</string>
         <!-- 詳情頁是在實例已消失（在別處被刪）時也可能被打開的頁面，需要一句墊底文案 -->
         <string name="dsh_instance_detail_empty">該實例已不存在</string>
         <string name="dsh_instances_empty">還沒有實例。\n點選左側「版本」標籤安裝一個 dsh 版本。</string>

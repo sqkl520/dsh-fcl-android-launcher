@@ -160,7 +160,9 @@ class DshResourceFormatTest {
             arrayOf<Any>("Promise.withResolvers (needs 119+), AbortSignal.any (needs 116+)"),
         // BL-185（R22）：%1$s = WebView 读到的 versionName 原文（**只在非 null 时**走这条；
         // null 走下面无占位符的 no_name 那条 —— BL-206 不再往文案里塞英文 "unknown"）
-        "dsh_webview_compat_unknown_version" to arrayOf<Any>("V114.0.5.302")
+        "dsh_webview_compat_unknown_version" to arrayOf<Any>("V114.0.5.302"),
+        // 沙箱重新探测（DshLauncherSettingsPage.reprobeSandbox）：%1$d = 删掉的缓存文件数（Int）
+        "dsh_sandbox_reprobe_done" to arrayOf<Any>(2)
         // BL-206 新增的 dsh_webview_compat_unknown_version_no_name / _unknown_title / _later
         // 都不带占位符，按本测试的规则不需要登记。
     )

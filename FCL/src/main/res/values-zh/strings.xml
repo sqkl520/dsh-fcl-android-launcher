@@ -90,6 +90,25 @@
         <string name="dsh_instance_detail_tab_logs">日志</string>
         <string name="dsh_instance_detail_tab_config">配置</string>
         <string name="dsh_instance_status_row">状态</string>
+        <!-- 沙箱隔离级别（只读行）：值位由 start-dsh.sh 写进实例目录的 .sandbox-probe 缓存决定。
+             _unknown 用两态兼容措辞：脚本不写 verdict 的过渡期、探测失败（probe_ok=0）、
+             以及设置页"重新探测"删缓存后，这句都成立。 -->
+        <string name="dsh_sandbox_level_row">沙箱隔离</string>
+        <string name="dsh_sandbox_level_full">完整</string>
+        <string name="dsh_sandbox_level_partial">部分</string>
+        <string name="dsh_sandbox_level_none">无</string>
+        <string name="dsh_sandbox_level_unknown">暂无隔离级别数据</string>
+        <string name="dsh_sandbox_level_desc">无隔离时，实例内任何进程可读本 App 全部私有文件，包括明文 token 与 API Key</string>
+        <!-- 沙箱与隔离（启动器设置页分组 + 动作 + WebView 告警）。
+             _reprobe_done 带占位符（%1$d = 删掉的缓存文件数），已登记 DshResourceFormatTest.callSites。 -->
+        <string name="dsh_setting_group_sandbox">沙箱与隔离</string>
+        <string name="dsh_sandbox_reprobe">重新探测沙箱</string>
+        <string name="dsh_sandbox_reprobe_action">刷新</string>
+        <string name="dsh_sandbox_reprobe_desc">删除机器生成的探测缓存。结果在实例下次启动前消失：横幅会清除、详情页显示「暂无隔离级别数据」——这是预期行为，不是沙箱恢复</string>
+        <string name="dsh_sandbox_reprobe_done">已清除 %1$d 个实例的探测缓存，下次启动时会重新探测</string>
+        <string name="dsh_sandbox_none_title">无沙箱隔离</string>
+        <string name="dsh_sandbox_none_message">此设备无法提供隔离：实例内的进程可读本 App 的私有文件。请勿在实例中运行不可信的代码。可在启动器设置的「沙箱与隔离」里重新检查</string>
+        <string name="dsh_sandbox_banner">无沙箱：实例内命令以本应用身份运行，点击前往设置</string>
         <!-- 详情页是在实例已消失（在别处被删）时也可能被打开的页面，需要一句兜底文案 -->
         <string name="dsh_instance_detail_empty">该实例已不存在</string>
         <string name="dsh_instances_empty">还没有实例。\n点击左侧「版本」标签安装一个 dsh 版本。</string>

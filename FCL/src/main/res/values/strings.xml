@@ -90,6 +90,27 @@
         <string name="dsh_instance_detail_tab_logs">Logs</string>
         <string name="dsh_instance_detail_tab_config">Config</string>
         <string name="dsh_instance_status_row">Status</string>
+        <!-- 沙箱隔离级别（只读行）：值位由 start-dsh.sh 写进实例目录的 .sandbox-probe 缓存决定。
+             _row 是行标题；_desc 解释"没有隔离"意味着什么（与 SECURITY.md 的口径一致）。
+             _unknown 用两态兼容措辞：脚本不写 verdict 的过渡期、探测失败（probe_ok=0）、
+             以及设置页"重新探测"删缓存后，这句都成立。 -->
+        <string name="dsh_sandbox_level_row">Sandbox isolation</string>
+        <string name="dsh_sandbox_level_full">Full</string>
+        <string name="dsh_sandbox_level_partial">Partial</string>
+        <string name="dsh_sandbox_level_none">None</string>
+        <string name="dsh_sandbox_level_unknown">Not available yet</string>
+        <string name="dsh_sandbox_level_desc">With no isolation, any process inside the instance can read all private files of this app, including plaintext tokens and API keys</string>
+        <!-- 沙箱与隔离（启动器设置页分组 + 动作 + WebView 告警）。
+             _reprobe_done 带占位符（%1$d = 删掉的缓存文件数），已登记 DshResourceFormatTest.callSites。
+             英文措辞避开撇号（aapt2 对 \' 转义敏感，见本文件 :445 附近的注释）。 -->
+        <string name="dsh_setting_group_sandbox">Sandbox and isolation</string>
+        <string name="dsh_sandbox_reprobe">Re-probe sandbox</string>
+        <string name="dsh_sandbox_reprobe_action">Refresh</string>
+        <string name="dsh_sandbox_reprobe_desc">Deletes the machine-generated probe cache. Results disappear until the instance starts again: the banner clears and the detail page shows \"Not available yet\" in the meantime — that is expected, not a recovery</string>
+        <string name="dsh_sandbox_reprobe_done">Probe cache cleared for %1$d instance(s). It will run again at next start</string>
+        <string name="dsh_sandbox_none_title">No sandbox</string>
+        <string name="dsh_sandbox_none_message">Isolation is unavailable on this device: processes inside the instance can read the private files of this app. Avoid running untrusted code in it. You can re-check under Sandbox and isolation in launcher settings</string>
+        <string name="dsh_sandbox_banner">No sandbox: commands run as this app. Tap for settings</string>
         <!-- 详情页是在实例已消失（在别处被删）时也可能被打开的页面，需要一句兜底文案 -->
         <string name="dsh_instance_detail_empty">This instance no longer exists</string>
         <string name="dsh_instances_empty">No instances yet.\nTap "Versions" on the left to install a dsh version.</string>
