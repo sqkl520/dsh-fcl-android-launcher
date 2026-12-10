@@ -37,6 +37,22 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- 无沙箱横幅（render 的 Running 分支驱动显隐）。悬浮贴顶、不参与任何面板的约束链：
+         ★ 声明在 WebView 之后即 z 上层（ConstraintLayout 按声明顺序叠放），贴顶形态与进度条
+         一致；textColor 等样式不在这里写死 —— 显隐由代码驱动，点它跳设置 tab
+         （DshWebViewActivity 的 sandbox_banner 点击监听）。 -->
+    <TextView
+        android:id="@+id/sandbox_banner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        android:gravity="center"
+        android:padding="8dp"
+        android:textSize="12sp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <!-- 失败 / 启动中面板。背景是 bg_container_white（纯白 shape），必须靠容器 tint 才跟主题走。
          ★ 容器必须是 FCLConstraintLayout：app:auto_tint 只被这个类读取（普通 ConstraintLayout
          会静默忽略它 —— 不报错、不警告），挂在普通 ConstraintLayout 上时暗色模式下

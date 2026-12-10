@@ -124,6 +124,7 @@ class DshLauncherSettingsPage(
             DshLauncherSettingAdapter.ActionType.RUNTIME_CHECK -> verifyRuntime()
             DshLauncherSettingAdapter.ActionType.ABOUT -> showAbout()
             DshLauncherSettingAdapter.ActionType.EXPORT_LOGS -> exportLogs()
+            DshLauncherSettingAdapter.ActionType.RESANDPROBE -> reprobeSandbox()
             else -> Unit
         }
     }
@@ -461,12 +462,20 @@ class DshLauncherSettingsPage(
         scope.launch {
             val report = withContext(Dispatchers.IO) { DshBootstrap.verify(context) }
             verifying = false
+            // 沙箱探测的非 critical 项（sandbox.bwrap/landlock）不改变 ok 语义，但值得让
+            // 用户看到——拼在正文后面，避免"自检全绿、沙箱其实两级全挂"的信息差。
+            val message =
+                if (report.warnings.isEmpty()) {
+                    report.detail
+                } else {
+                    report.detail + "\n\n" + report.warnings.joinToString("\n")
+                }
             FCLAlertDialog.Builder(host.activity)
                 .setAlertLevel(
                     if (report.ok) FCLAlertDialog.AlertLevel.INFO else FCLAlertDialog.AlertLevel.ALERT
                 )
                 .setTitle(context.getString(R.string.dsh_verify_title))
-                .setMessage(report.detail)
+                .setMessage(message)
                 .setNegativeButton(context.getString(R.string.dialog_positive), null)
                 .create()
                 .show()
@@ -487,5 +496,32 @@ class DshLauncherSettingsPage(
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         manager.setPrimaryClip(ClipData.newPlainText("dsh log", text))
         Toast.makeText(context, R.string.dsh_logs_copied, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 「沙箱与隔离」组：删除机器生成的探测缓存（实例目录下的 `.sandbox-probe`），
+     * 下次启动 start-dsh.sh 发现缓存缺失即整段重探并重写（:221-229 的新鲜度判据之一就是
+     * "文件存在"，所以删文件就足够触发重探，不需要动任何标记）。
+     *
+     * ## 这是可撤销操作，不是危险动作
+     * 删的是**机器写的缓存**：无用户数据、每次启动整文件重写、启动即自动重建。
+     * 语义上的"撤销"= 最多多探一次（几百次 fork node 的开销），无损坏风险。
+     *
+     * ## 与运行中实例的并发
+     * 不加锁：探测段在启动链路里执行、删文件在主线程一瞬完成，交错的最坏结果是
+     * "刚写完就被删、下次启动再探一遍"，仍无损坏 —— 留下这个事实，免得后人画蛇添足加锁。
+     *
+     * ## 精确匹配文件名
+     * `$DSH_HOME` 下还有 `.credentials.yaml` / `.plugin-perf-probe` / `.preset-perf-probe`
+     * 等非缓存文件，**绝不 deleteRecursively**：只删 `File(...).isFile` 命中的那一个。
+     */
+    private fun reprobeSandbox() {
+        var n = 0
+        for (inst in DshInstances.instances.value) {
+            val f = File(DshPaths.instanceHome(inst.id), ".sandbox-probe")
+            if (f.isFile && runCatching { f.delete() }.getOrDefault(false)) n++
+        }
+        adapter.rebuild()
+        Toast.makeText(context, context.getString(R.string.dsh_sandbox_reprobe_done, n), Toast.LENGTH_SHORT).show()
     }
 }

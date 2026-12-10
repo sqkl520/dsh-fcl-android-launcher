@@ -596,8 +596,19 @@ object DshBootstrap {
         data class Failed(val reason: String) : Progress()
     }
 
-    /** 自检结果 */
-    data class VerifyReport(val ok: Boolean, val detail: String)
+    /**
+     * 自检结果。
+     *
+     * [warnings] 是探针里**非 critical** 的 sandbox 项（`dsh-probe: sandbox.*` 行）：
+     * rc 与 dsh-probe-ok 语义都不因它们改变（probe.sh 走 report() 不走 reportCritical()），
+     * 但它们提示"沙箱链在这台设备上不可用"。带默认值空表 ⇒ 其余 4 处构造点（preflight 失败 /
+     * 探针缺失 / proot 失败 / 异常）的位置参数调用零改动。
+     */
+    data class VerifyReport(
+        val ok: Boolean,
+        val detail: String,
+        val warnings: List<String> = emptyList(),
+    )
 
     private val _progress = MutableStateFlow<Progress?>(null)
     val progress: StateFlow<Progress?> = _progress.asStateFlow()
@@ -1066,7 +1077,9 @@ object DshBootstrap {
         //   `rc == 0` 时打印 dsh-probe-ok，否则打印 FAIL 行并以非 0 退出）。
         //
         //   真探针（FCL/src/main/assets/dsh/scripts/probe.sh）做的是 proot + rootfs 布局 +
-        //   node / bash / child_process / npm / 预装 dsh / 原生模块 dlopen 七项检查；假探针
+        //   node / bash / child_process / npm / 预装 dsh / 原生模块 dlopen 八项 critical 检查
+        //   （12 个 reportCritical 调用点），外加 sandbox.bwrap / sandbox.landlock 两条非
+        //   critical 项（走 report()，不进 rc 与 dsh-probe-ok 语义）；假探针
         //   一项都不做。现写它等于把"装机后第一次真正执行 proot"这个**唯一**能提前暴露
         //   rootfs 布局错误的手段废掉，属于本项目反复踩过的"假绿"（自检绿了、功能坏了）。
         //   宁可让用户看到一条失败、在应用内把脚本重新解出来，也不能假装通过。
@@ -1105,7 +1118,11 @@ object DshBootstrap {
             ) { lines += it }
             when {
                 code == 0 && lines.any { it.contains("dsh-probe-ok") } ->
-                    VerifyReport(true, ui.getString(R.string.dsh_bootstrap_verify_ok))
+                    VerifyReport(
+                        true,
+                        ui.getString(R.string.dsh_bootstrap_verify_ok),
+                        lines.filter { it.startsWith("dsh-probe: sandbox.") }
+                    )
                 else -> VerifyReport(
                     false,
                     ui.getString(

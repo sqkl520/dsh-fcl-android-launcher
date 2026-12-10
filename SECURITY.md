@@ -385,6 +385,38 @@ dsh 自己不落盘，不存就只能重启。**它们没有加密**，保护完
 
 ---
 
+## 隔离级别 —— 你的设备到底有没有沙箱
+
+上面第 1 条说了"rootfs 不是安全沙箱"，但"有没有一点隔离"在设备之间差异很大：
+有的内核能用 bwrap / Landlock，有的什么都用不了。**启动器现在会把这一事实探测出来并如实显示**，
+不再让用户猜。
+
+**探测在哪跑**：实例每次启动时 `start-dsh.sh` 的 sandbox-probe 段探测一次（结果缓存在
+`<filesDir>/dsh/instances/<id>/home/.sandbox-probe`，7 天内同版本结论不重探）。
+结论分四级，判据由脚本侧计算、UI 只如实转述：
+
+| 级别 | 判据 | 含义 |
+|------|------|------|
+| **full** | bwrap 存在 **且** 非特权 userns 可用（`unshare -U -r true` 成功） | 内核级隔离 |
+| **partial** | bwrap 不可用，但 dsh 自带的 landlock-run `--probe` 通过 | 只有 Landlock 一层 |
+| **none** | 两者都不可用 | **命令以本 App 的身份运行**，可读本 App 全部私有文件 |
+| **unknown** | 探测段没跑成（`probe_ok=0` / 缓存缺失 / 半截文件） | 我们不知道 —— 不许把"没探成"谎报成"确认无隔离" |
+
+**结果在哪看**：实例详情页的「沙箱隔离」行（none 级标红）；启动器设置 →「沙箱与隔离」→
+「重新探测」可删缓存重测；WebView 首次打开时对 none 级弹一次确认框，运行期间顶部挂横幅。
+自检对话框（「运行时自检」）也会附上 `sandbox.bwrap` / `sandbox.landlock` 两项的探测结果。
+
+**当前主力测试设备实测为 none**（Android 10 / API 29 / 内核 4.14.141+）：
+bwrap 未随 rootfs 分发（`bwrap=absent`）；内核 4.14 早于 Landlock 落地的 5.13，
+dsh 的 landlock-run `--probe` 返回非 0（UNUSABLE）。也就是说，这台设备上 rootfs 里跑的一切
+都以本 App 身份运行 —— 第 1 条的完整后果在这台设备上是**现实**，不是理论。
+
+> 本节由沙箱接线修正轮加入（计划文档旧称 BL-250 —— **该编号已被 round49 FIX-LEDGER 里
+> 另一个已修 bug 占用**，本缺陷不再沿用旧号）。BUGLEDGER 记录在仓库外
+> （原 `_dsh-internal-docs`，已丢失），这里留一行外置登记。
+
+---
+
 ### 为什么需要这道门（真实攻击链）
 
 这条不是假想的威胁。`dsh-start-*.log` 落在**共享的** `TMP_DIR`，而 `ProotCommand` 把它

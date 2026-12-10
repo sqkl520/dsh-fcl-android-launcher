@@ -439,6 +439,43 @@ you can judge the risk yourself rather than discovering it after an incident.
 
 ---
 
+## Isolation level — does your device actually have a sandbox
+
+Item 1 above says "the rootfs is not a security sandbox", but how much isolation exists varies a
+lot between devices: some kernels can use bwrap / Landlock, others nothing at all. **The launcher
+now probes this fact and reports it truthfully**, so you no longer have to guess.
+
+**Where it runs**: on every instance start, the sandbox-probe section of `start-dsh.sh` probes
+once (the result is cached in `<filesDir>/dsh/instances/<id>/home/.sandbox-probe`; the same probe
+version does not re-probe for 7 days). There are four levels; the verdict is computed in the
+script and the UI merely relays it:
+
+| Level | Criteria | Meaning |
+|-------|----------|---------|
+| **full** | bwrap present **and** unprivileged userns works (`unshare -U -r true` succeeds) | Kernel-level isolation |
+| **partial** | bwrap unusable, but dsh's bundled landlock-run `--probe` passes | Landlock only |
+| **none** | neither is available | **Commands run as this app** and can read all of the app's private files |
+| **unknown** | the probe itself failed (`probe_ok=0` / cache missing / truncated file) | We do not know — "not probed" is never reported as "confirmed no isolation" |
+
+**Where to see it**: the "Sandbox isolation" row on the instance detail page (the none level is
+shown in red); launcher settings → "Sandbox and isolation" → "Re-probe sandbox" deletes the cache
+and re-tests; opening the WebView on a none-level instance shows a one-time confirmation dialog
+and a banner while the instance runs. The self-check dialog ("Run self-check") also appends the
+`sandbox.bwrap` / `sandbox.landlock` probe results.
+
+**Our primary test device measures none** (Android 10 / API 29 / kernel 4.14.141+): bwrap is
+not shipped in the rootfs (`bwrap=absent`), and the 4.14 kernel predates Landlock's landing in
+5.13, so dsh's landlock-run `--probe` returns non-zero (UNUSABLE). In other words, on this device
+everything inside the rootfs really does run as this app — the full consequence of item 1 is a
+**fact** here, not a theory.
+
+> This section was added in the sandbox wiring round (referred to as BL-250 in the planning
+> document — **that number is already taken by a different, fixed bug in the round49
+> FIX-LEDGER**, so the old number is not reused here). The BUGLEDGER entry lives outside the
+> repository (originally `_dsh-internal-docs`, now lost); this line is its external record.
+
+---
+
 ### Why this gate exists (a real attack chain)
 
 This is not a hypothetical threat. `dsh-start-*.log` lives in the **shared** `TMP_DIR`, and

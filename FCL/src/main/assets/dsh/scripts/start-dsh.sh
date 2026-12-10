@@ -217,7 +217,7 @@ echo "[start-dsh] workdir : $PWD"
 SANDBOX_CACHE="$DSH_HOME/.sandbox-probe"
 # 缓存要带上"探针逻辑版本"：改了探针代码就该重探，不然旧结论会一直卡在那儿。
 # 改探针逻辑时手动递增这个数字。
-PROBE_REV="3"
+PROBE_REV="4"
 _should_probe=1
 if [ -n "${DSH_FORCE_PROBE:-}" ]; then
   _should_probe=1
@@ -231,6 +231,10 @@ fi
 if [ "$_should_probe" = "1" ]; then
   echo "[start-dsh] sandbox-probe: start"
 
+  # set -u（:63）下四个结论变量必须先初始化：bwrap=absent 分支不会进 unshare 探测，
+  # launcher-not-found 分支不会赋 _ll_rc —— 漏初始化任何一个，absent 真机路径直接炸。
+  _userns=na; _bwrap_ok=0; _probe_ok=0; _verdict=unknown
+
   # ① 内核版本
   echo "[start-dsh] sandbox-probe kernel=$(uname -r) arch=$(uname -m)"
 
@@ -239,8 +243,10 @@ if [ "$_should_probe" = "1" ]; then
     echo "[start-dsh] sandbox-probe bwrap=present"
     # bwrap 依赖非特权 userns，先用 unshare 探一下内核有没有编 CONFIG_USER_NS
     if unshare -U -r true 2>/dev/null; then
+      _userns=ok; _bwrap_ok=1
       echo "[start-dsh] sandbox-probe userns=ok"
     else
+      _userns=DENIED
       echo "[start-dsh] sandbox-probe userns=DENIED (CONFIG_USER_NS missing or blocked -> bwrap cannot work)"
     fi
   else
@@ -301,7 +307,21 @@ if [ "$_should_probe" = "1" ]; then
     echo "[start-dsh] sandbox-probe stat-FDCWD=consistent"
   fi
 
-  # 写缓存（只写结论摘要，供 UI 读）
+  # verdict：full 的判据必须是"bwrap 真能用"，不是"bwrap 存在" —— bwrap_ok=1 的
+  # 唯一来源是 present 且 unshare -U -r true 成功；谁退回 command -v bwrap 谁就复辟了
+  # "把不可用谎报成可用"。判据与 test-scripts-posix.sh §12 的 sandbox_verdict() 一致，
+  # 禁止改成 case 拼接（00) 会排在 0*) 前面，把 partial 判成 none，实测踩过）。
+  # probe.sh 的 sandbox.bwrap 项镜像本判据，单边改动 = 漂移。
+  _probe_ok=1
+  if [ "$_probe_ok" != "1" ]; then _verdict=unknown
+  elif [ "$_bwrap_ok" = "1" ]; then _verdict=full
+  elif [ "${_ll_rc:-na}" = "0" ]; then _verdict=partial
+  else _verdict=none; fi
+
+  # 写缓存（只写结论摘要，供 UI 读）。tmp + mv 原子替换：{} > file 是 O_TRUNC 截断写，
+  # 低内存被 SIGKILL 会留半截文件，而新鲜度判据（mtime+probe_rev）不校验完整性，
+  # 半截文件会卡 UNKNOWN 一周。
+  _probe_tmp="$SANDBOX_CACHE.tmp.$$"
   {
     echo "probed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
     echo "probe_rev=$PROBE_REV"
@@ -309,7 +329,13 @@ if [ "$_should_probe" = "1" ]; then
     echo "bwrap=$(command -v bwrap >/dev/null 2>&1 && echo present || echo absent)"
     echo "landlock_rc=${_ll_rc:-na}"
     echo "dot_stat=${_dot_stat}"
-  } > "$SANDBOX_CACHE" 2>/dev/null && echo "[start-dsh] sandbox-probe cached=$SANDBOX_CACHE"
+    echo "userns=$_userns"
+    echo "bwrap_ok=$_bwrap_ok"
+    echo "probe_ok=$_probe_ok"
+    echo "verdict=$_verdict"
+  } > "$_probe_tmp" 2>/dev/null && mv -f "$_probe_tmp" "$SANDBOX_CACHE" \
+    && echo "[start-dsh] sandbox-probe cached=$SANDBOX_CACHE"
+  rm -f "$_probe_tmp" 2>/dev/null || true
 
   echo "[start-dsh] sandbox-probe: done"
 fi

@@ -97,6 +97,10 @@ class DshLauncherSettingAdapter(
         THEME_MODE,
         RUNTIME_CHECK,
         EXPORT_LOGS,
+
+        // ★ 沙箱：删除机器生成的探测缓存（.sandbox-probe），下次启动自动重探。
+        //   机器写的数据删了即重建，属可撤销操作 —— 与上面的用户数据类动作不同。
+        RESANDPROBE,
         ABOUT,
         // —— 开关行 ——
         FULLSCREEN,
@@ -235,6 +239,17 @@ class DshLauncherSettingAdapter(
             Row.Action(
                 R.string.dsh_setting_export_logs, R.string.dsh_setting_export_logs_desc,
                 R.string.dsh_action_copy, ActionType.EXPORT_LOGS
+            ),
+            // ★ 沙箱与隔离组。（ktlint no-blank-line-in-list：本行是新增行，listOf 参数之间
+            //   不能留空行 —— 上面既有组与组之间的空行是存量、不在门禁范围内。）
+            Row.Group(R.string.dsh_setting_group_sandbox),
+            Row.Action(
+                R.string.dsh_sandbox_reprobe,
+                R.string.dsh_sandbox_reprobe_desc,
+                // 按钮名用沙箱自家的 key，不叫 dsh_action_refresh —— 那条是 E-4 删掉的死 key，
+                // 复活它会被 R49ResourceFixTest.deletedDeadKeysStayDeleted 拦下（本轮实测撞过）。
+                R.string.dsh_sandbox_reprobe_action,
+                ActionType.RESANDPROBE
             ),
         )
         notifyDataSetChanged()

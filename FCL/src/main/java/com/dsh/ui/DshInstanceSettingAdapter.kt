@@ -86,7 +86,12 @@ class DshInstanceSettingAdapter(
     enum class Tag {
         NAME, PORT, HOME_DIR,
         STATUS, START_STOP, OPEN_WEB, COPY_URL, OPEN_BROWSER,
+
+        // ★ 沙箱探测（本轮）：只读的隔离级别行。插在 COPY_URL/OPEN_BROWSER 之后、VERSION 之前，
+        //   全仓实测无 Tag.ordinal / values() / entries() 依赖，插入不改变既有 tag 的行为语义。
+        SANDBOX_LEVEL,
         VERSION, DISK, PATH, VERIFY, REINSTALL, DELETE,
+
         // ★ BL-249：编辑实例的配置文件。dsh 自带的「打开配置文件」在 Android 上必然失败
         //   （BL-248：它在 linux 分支调 xdg-open，proot 里既没有它也没有显示服务），
         //   而 `launcher.patch.yml` 是用户可见的配置入口，所以启动器自己给一个能用的。
@@ -101,13 +106,23 @@ class DshInstanceSettingAdapter(
          * 当前值行：左侧标题、右侧当前值；[editable] 为真时右侧显示编辑图标。
          * [value] 是取值函数（页面在绑定时调用，保证总是最新）；
          * [description] 传 0 表示没有描述（该行不占描述高度）。
+         *
+         * [valueColorRes]（本轮 / 沙箱隔离级别行）：非 0 时在**绑定期**直接
+         * `setTextColor(context.getColor(valueColorRes))`；为 0（默认）时照 Row.Action
+         * 同款显式写回主题 autoTint —— 行是复用的，不写会残留上一行的语义色（与
+         * Row.Action.dangerous 的定色方案同一条路，见绑定点注释）：不挂 registerEvent
+         * —— 那会顶掉 FCLTextView 构造时注册在**这个 View** 上的 refreshTheme，且换肤后
+         * 颜色是否还在取决于 WeakHashMap 迭代顺序；换肤走"页面 themeInvalidate →
+         * notifyDataSetChanged 重绑"的确定性路径
+         * （DshInstanceSettingPage.themeInvalidate）。`getColor()` 走 values-night，亮暗双档齐备。
          */
         data class Value(
             val title: Int,
             val description: Int,
             val value: () -> String,
             val tag: Tag,
-            val editable: Boolean = true
+            val editable: Boolean = true,
+            val valueColorRes: Int = 0,
         ) : Row()
 
         /**
@@ -198,6 +213,19 @@ class DshInstanceSettingAdapter(
                     b.description.visibility = View.GONE
                 }
                 b.value.text = row.value()
+                // ★ 本轮 / 沙箱隔离级别行：值位带语义色（照 Row.Action.dangerous 的绑定期定色方案，
+                //   不挂 registerEvent —— 理由见 Row.Value.valueColorRes 的 KDoc）。行是复用的：
+                //   ==0 分支照 Row.Action 同款显式写回主题 autoTint：行是复用的，不写会残留
+                //   上一行的语义色（先绑过带色行、再绑普通行，中间没有任何主题切换事件的话
+                //   就靠这条写回兜住）；带色分支与写回分支都走"页面重绑"这条确定性路径，
+                //   换肤由页面侧 themeInvalidate → notifyDataSetChanged 重绑兜住。
+                if (row is Row.Value) {
+                    if (row.valueColorRes != 0) {
+                        b.value.setTextColor(b.root.context.getColor(row.valueColorRes))
+                    } else {
+                        b.value.setTextColor(ThemeEngine.getInstance().getTheme().autoTint)
+                    }
+                }
                 b.buttonEdit.visibility = if (row.editable) View.VISIBLE else View.GONE
                 val click = View.OnClickListener { onValue(row) }
                 // 整行可点（FCL 的 value 行也是点行/点图标都能改）

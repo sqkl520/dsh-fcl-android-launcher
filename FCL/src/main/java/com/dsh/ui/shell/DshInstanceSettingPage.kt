@@ -21,6 +21,9 @@ import com.dsh.core.DshServices
 import com.dsh.core.ProotCommand
 import com.dsh.core.UrlScanner
 import com.dsh.core.resolveHomeRootfs
+import com.dsh.core.SandboxLevel
+import com.dsh.core.SandboxVerdict
+import com.dsh.core.readSandboxVerdict
 import com.dsh.fcl.androidlauncher.R
 import com.dsh.fcl.androidlauncher.databinding.UiDshInstanceDetailBinding
 import com.dsh.ui.DshFileEditDialog
@@ -96,6 +99,13 @@ class DshInstanceSettingPage(
 
     /** 体积是异步算出来的，缓存在这里供行绑定取值 */
     private var diskText: String = ""
+
+    /**
+     * 沙箱探测结论缓存（本轮）：实例 id 变化或 [observeRuntime] 发射时读一次。
+     * 主线程读盘在这里是**有意接受**的：缓存文件只有十几行键值（<1KB），本页又是小文件低频重绑
+     * （订阅发射 / 配置改动才 submitRows），与 [showDiskUsage] 走异步是不同量级的活。
+     */
+    private var sandboxVerdict: SandboxVerdict? = null
 
     /**
      * 主线程 Handler（BL-148）：[DshInstances.delete] 的 onFinished 回调在 IO 线程（DshAppScope），
@@ -187,6 +197,10 @@ class DshInstanceSettingPage(
         scope.launch {
             DshRuntime.state.collect { st ->
                 runtimeState = st
+                // ★ 本轮：状态流每次发射都重读一次沙箱探测缓存 —— 首次启动后的探测结果
+                //   （写盘时机在启动链路里）不用等页面重建就能刷进来。读的是小文件，见
+                //   [sandboxVerdict] 字段的注释。
+                sandboxVerdict = readSandboxVerdict(instanceId)
                 submitRows()
             }
         }
@@ -279,6 +293,20 @@ class DshInstanceSettingPage(
             DshInstanceSettingAdapter.Row.Value(
                 R.string.dsh_instance_status_row, 0,
                 { statusText() }, DshInstanceSettingAdapter.Tag.STATUS, editable = false
+            ),
+            // ★ 本轮 / 沙箱隔离级别：**只读**展示行。探测结论（full/partial/none/unknown）由
+            //   start-dsh.sh 写进实例目录的 .sandbox-probe 缓存，这里读 [sandboxVerdict] 转文案。
+            //   放在状态行后面：它同属"这个实例现在是什么"的展示段，且值位带色（NONE 红），
+            //   与下面的动作行隔开。
+            DshInstanceSettingAdapter.Row.Value(
+                R.string.dsh_sandbox_level_row,
+                R.string.dsh_sandbox_level_desc,
+                { sandboxLevelText() },
+                DshInstanceSettingAdapter.Tag.SANDBOX_LEVEL,
+                editable = false,
+                // 值位颜色：NONE 红（语义色），其余档走主题 autoTint（valueColorRes=0）。
+                // 无缓存按 UNKNOWN 取色（同样是 0）—— 行清单每次提交都要一个具体值。
+                valueColorRes = sandboxLevelColorRes(sandboxVerdict?.level ?: SandboxLevel.UNKNOWN)
             ),
             // ★ fix12（E6 §2.3②）：状态行下面补一条**只读**的最近失败原因。
             //   卡片有这一行（DshInstanceAdapter 的 error_text，:357-367），详情页此前**没有任何
@@ -544,6 +572,16 @@ class DshInstanceSettingPage(
     }
 
     /**
+     * 沙箱隔离级别行的值位文案（本轮）。无缓存（实例从未启动 / 读盘失败）时显示 unknown 档
+     * —— 两态兼容措辞见 strings.xml 的注释：脚本不写 verdict 的过渡期、探测失败、
+     * D 包"重探"删缓存后，这句都成立。
+     */
+    private fun sandboxLevelText(): String {
+        val v = sandboxVerdict ?: return context.getString(R.string.dsh_sandbox_level_unknown)
+        return context.getString(sandboxLevelTitleRes(v.level))
+    }
+
+    /**
      * 打开界面行的右侧值。
      *
      * 运行中显示**去掉 query 的**地址：`DshRuntime` 给的就绪 URL 形如
@@ -733,6 +771,9 @@ class DshInstanceSettingPage(
             // 点击不直接复制，先过一道确认 —— 见 [confirmCopyUrl]。
             DshInstanceSettingAdapter.Tag.COPY_URL -> confirmCopyUrl()
             DshInstanceSettingAdapter.Tag.OPEN_BROWSER -> openInBrowser()
+            // 沙箱隔离级别行是只读行（editable=false ⇒ 适配器 :204/:206 点击监听整体为 null），
+            // 这一支结构性不可达；显式写出以记录"该 tag 不需要点击行为"。
+            DshInstanceSettingAdapter.Tag.SANDBOX_LEVEL -> Unit
 
             else -> Unit
         }
@@ -1052,12 +1093,19 @@ class DshInstanceSettingPage(
         toast(context.getString(R.string.dsh_verify_running))
         scope.launch {
             val report = withContext(Dispatchers.IO) { DshBootstrap.verify(context) }
+            // 沙箱探测的非 critical 项（sandbox.bwrap/landlock）不改变 ok 语义，但值得让
+            // 用户看到——拼在正文后面，避免"自检全绿、沙箱其实两级全挂"的信息差。
+            val warningsText = report.warnings.joinToString("\n")
+            var message = report.detail
+            if (report.warnings.isNotEmpty()) {
+                message += "\n\n" + warningsText
+            }
             FCLAlertDialog.Builder(host.activity)
                 .setAlertLevel(
                     if (report.ok) FCLAlertDialog.AlertLevel.INFO else FCLAlertDialog.AlertLevel.ALERT
                 )
                 .setTitle(context.getString(R.string.dsh_verify_title))
-                .setMessage(report.detail)
+                .setMessage(message)
                 .setNegativeButton(context.getString(R.string.dialog_positive), null)
                 .create()
                 .show()
@@ -1268,3 +1316,38 @@ fun parsePortInput(text: String): Int? {
  */
 fun isDangerousActionTag(tag: DshInstanceSettingAdapter.Tag): Boolean =
     tag == DshInstanceSettingAdapter.Tag.DELETE
+
+/**
+ * 沙箱隔离级别 → 行值位文案的资源 id（本轮）。
+ *
+ * **故意不带 else**：[SandboxLevel] 四个枚举值必须逐个给出文案，新增档位时这里编译失败
+ * —— 这是本包唯一守住"枚举加了新值、文案漏配"的编译期保护（shared 裁决 #8）。
+ * 写成顶层纯函数与 [isDangerousActionTag] 同理：不碰 Android 运行时，JVM 单测可直接调。
+ */
+fun sandboxLevelTitleRes(level: SandboxLevel): Int {
+    val res =
+        when (level) {
+            SandboxLevel.FULL -> R.string.dsh_sandbox_level_full
+            SandboxLevel.PARTIAL -> R.string.dsh_sandbox_level_partial
+            SandboxLevel.NONE -> R.string.dsh_sandbox_level_none
+            SandboxLevel.UNKNOWN -> R.string.dsh_sandbox_level_unknown
+        }
+    return res
+}
+
+/**
+ * 沙箱隔离级别 → 行值位颜色资源 id：只有 NONE 用红色（[R.color.dsh_log_error]，与失败行
+ * 同一个语义色），其余档位返回 0 = 不覆盖布局的 auto_text_tint 主题色。
+ *
+ * **同样不带 else**（两个枚举里都成立的编译期保护，与 [sandboxLevelTitleRes] 成对）。
+ */
+fun sandboxLevelColorRes(level: SandboxLevel): Int {
+    val res =
+        when (level) {
+            SandboxLevel.NONE -> R.color.dsh_log_error
+            SandboxLevel.FULL -> 0
+            SandboxLevel.PARTIAL -> 0
+            SandboxLevel.UNKNOWN -> 0
+        }
+    return res
+}
