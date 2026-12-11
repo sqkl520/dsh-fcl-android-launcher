@@ -106,6 +106,12 @@
 ### Upgrade notes
 
 - **Over-the-top install works** (fix18 → fix19 needs no uninstall).
+- **Scripts updated (11 → 13)**: adds the front-end asset caching plugin (`launcher-assets.mjs`,
+  so opening the UI in an external browser no longer re-downloads ~2 MB of front-end files on every
+  load) and bumps the scripts marker. The **first launch after upgrading goes through the
+  "Preparing runtime" screen once** to re-extract the scripts (sub-second, rootfs and instance data
+  untouched), and not again afterwards. If a `--patch` launch exits before becoming ready, the
+  script automatically retries without `--patch`.
 
 ---
 
@@ -121,6 +127,11 @@
   **successful** copy, it stays dismissed.
 - **Front-end assets carry a cache header**, so opening the UI in an external browser no longer
   re-downloads the same files on every page load.
+
+> **Erratum (2026-12-11)**: the shipped fix18 APK (verified against the published asset) has
+> `scripts/version` = 11 and contains no `launcher-assets.mjs` — **fix18 did not change the
+> scripts**. The cache plugin actually shipped with **fix19** (scripts 11 → 13). Upgrading to
+> fix18 does not trigger a script re-extraction; see the fix19 section.
 
 ### Upgrade notes
 

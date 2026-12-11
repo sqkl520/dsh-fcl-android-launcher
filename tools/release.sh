@@ -287,9 +287,9 @@ if [ "$DRY" = "1" ]; then echo "+ sh $TOOLS/run-compile.sh"; else sh "$TOOLS/run
 if [ "$DO_TEST" = "1" ]; then
   echo
   echo "== 3/6 单测 =="
-  # ★ 必须带 --ci：run-tests.sh 默认容忍「脚本自检文件缺失」而不失败（那个文件只存在于
-  #   作者本机，fresh clone 里没有）。但发版是最高风险的路径 —— 这批脚本自检
-  #   如果静默没跑，Release 正文里写的基线数字就是假的。
+  # ★ 必须带 --ci：run-tests.sh 默认容忍「脚本自检文件缺失」而不失败（文件不在就只警告
+  #   跳过——历史上它只存在于作者本机，PR #7 起进了 git，但误删/检出不全仍会静默降级）。
+  #   但发版是最高风险的路径 —— 这批脚本自检如果静默没跑，Release 正文里写的基线数字就是假的。
   #   （条数不在这里写死：跑一次 `sh dsh-launcher-poc/scripts/test-scripts-posix.sh | tail -1`
   #    看它打印的「结果: PASS=N FAIL=M」。）
   #   发版机器的前置条件本来就比 clone 高（gh 登录、SDK、output/ 旧包），

@@ -31,6 +31,18 @@ mkdir -p "$OUT" "$WORKROOT"
 
 cd "$MAIN"
 
+# fail-fast：fix02~fix05 打 fordebug 变体，签名配置 FCLDebugKey 指向 debug-key.jks
+# （fix02~05 的 tag 树解析到 worktree 根、现行 main 解析到 .config/——见 prep 段注释；
+# *.jks 被 .gitignore 排除，worktree 里天然没有，由 prep 段从 $MAIN/.config/ 拷贝）。
+# 主仓没有这份密钥时这四个目标必然在签名阶段失败，与其烧完 22 个 worktree 再从一堆
+# FAIL 里找根因，不如现在就报清楚。
+if [ ! -f "$MAIN/.config/debug-key.jks" ]; then
+  echo "!! 缺少 $MAIN/.config/debug-key.jks —— fix02~fix05 的 fordebug 变体签名要用它。"
+  echo "!! 请把 debug-key.jks 放到 $MAIN/.config/ 后重跑。中止（fix02~05 必挂，跑了也是白烧）。"
+  exit 1
+fi
+echo "debug-key.jks 就绪（fix02~05 的 fordebug 签名用）"
+
 for tag in $(git tag --list "v0.1.6-SNAPSHOT-fix*" | sort); do
   # 从 tag 名取补零编号（fix01 → 01）
   ZERONUM=${tag##*-fix}
@@ -53,6 +65,16 @@ for tag in $(git tag --list "v0.1.6-SNAPSHOT-fix*" | sort); do
   cp "$MAIN/FCL/src/main/assets/dsh/rootfs/rootfs.tar.xz" "$WT/FCL/src/main/assets/dsh/rootfs/" 2>/dev/null || true
   cp -r "$MAIN/FCL/src/main/assets/dsh/rootfs/opt" "$WT/FCL/src/main/assets/dsh/rootfs/" 2>/dev/null || true
   cp "$MAIN/release-key/dsh-release.jks" "$WT/release-key/" 2>/dev/null || true
+  # debug 签名密钥。★ 两个位置都要放：fix02~05 的 tag 树里 FCLDebugKey 的 storeFile 是
+  # `file("../debug-key.jks")`（相对 FCL 模块 = **worktree 根**），而现行 main 的 build.gradle.kts
+  # 已改为 `.config/debug-key.jks` —— 历史 tag 按 tag 树自己的 gradle 解析，两个位置各拷一份
+  # 才能同时覆盖「重建 fix02~05」与「worktree 里跑现行 gradle」两种情形。
+  # key-store.jks 同理（FCLKey 的 storeFile，fix02~05 的 release 变体引用它）。
+  cp "$MAIN/.config/debug-key.jks" "$WT/" 2>/dev/null || true
+  cp "$MAIN/.config/key-store.jks" "$WT/" 2>/dev/null || true
+  mkdir -p "$WT/.config"
+  cp "$MAIN/.config/debug-key.jks" "$WT/.config/" 2>/dev/null || true
+  cp "$MAIN/.config/key-store.jks" "$WT/.config/" 2>/dev/null || true
 
   # 把 label 与 versionCode 钉死成"这个 tag 应该有"的值。
   # ★ 用 awk 而不是 sed：有的历史提交（fix02）的 gradle.properties 里
@@ -76,7 +98,11 @@ for tag in $(git tag --list "v0.1.6-SNAPSHOT-fix*" | sort); do
     *)           VARIANT=":FCL:assembleRelease" ;;
   esac
 
-  ( cd "$WT" && ./gradlew --no-daemon -Darch=arm64 $VARIANT ) >"$OUT/b$ZERONUM.log" 2>&1
+  # ★ 构建失败不中止整个循环（set -e 会因这条命令非零退出码把 fix06~22 全部带死）：
+  #   失败只打一行提示，让下面的 APK 检测段自然报 FAIL，单 tag 失败不拖死全循环。
+  if ( cd "$WT" && ./gradlew --no-daemon -Darch=arm64 $VARIANT ) >"$OUT/b$ZERONUM.log" 2>&1; then :; else
+    echo "   FAIL(构建) 见 $OUT/b$ZERONUM.log"
+  fi
 
   APK=$(ls -t "$WT"/FCL/build/outputs/apk/*/*.apk 2>/dev/null | head -1)
   DEST="$OUT/dsh-fcl-android-launcher-0.1.6-SNAPSHOT-fix$ZERONUM-arm64.apk"

@@ -6,12 +6,24 @@
 # JUnit 桩 + MiniRunner（反射调用 @Test 方法）跑起来。
 #
 # 用法: sh run-tests.sh（源码目录自动识别，可用 SRC=<路径> 覆盖）
+#   参数：--ci —— 发版模式。脚本自检文件缺失从「警告」升级为「失败」（exit 1）。
+#         默认（不带 --ci）只警告：缺了它上面的通过结论不覆盖脚本自检这一批，
+#         发版正文里写的基线数字就成了假的。
 #   跑两批：
 #     ① Kotlin 单测（MiniRunner 反射跑 @Test）—— 依赖 run-compile.sh 的主代码产物
 #     ② 运行时脚本自检（dsh-launcher-poc/scripts/test-scripts-posix.sh）—— 用真 dash 跑
 #        `assets/dsh/scripts/*.sh`，防"shebang 与实际调用方式不一致"这类回归。
 #        ⚠️ 这批同时验证脚本是 **POSIX sh 且在电脑/手机两种布局下都能打包**，别漏跑。
 set -u
+
+REQUIRE_SCRIPT_TESTS=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ci) REQUIRE_SCRIPT_TESTS=1 ;;
+    *) echo "未知参数：$1（可用：--ci）" >&2; exit 2 ;;
+  esac
+  shift
+done
 
 # 本仓库根 = 脚本所在目录的上一级（脚本已移入 tools/，不再硬编码 /workspace）
 EA=$(cd "$(dirname "$0")/.." && pwd)
@@ -613,5 +625,19 @@ if [ -f "$SCRIPT_TEST" ]; then
     exit 1
   fi
 else
-  echo "!! 找不到 $SCRIPT_TEST（快照仓文件；只 clone 源码仓时没有，跳过）"
+  # ★ 默认只警告不致命：--ci 下才升级为失败。为什么容忍：这个文件曾经只存在于
+  #   作者机器上（2026-12-07 前 `git ls-files dsh-launcher-poc` = 0，.git/info/exclude
+  #   也有 `/dsh-launcher-poc/*`），fresh clone 里没有 —— 默认致命会让每个新克隆
+  #   一跑测试就红，人会习惯性忽略这条红。PR #7（a5358c0）起自检脚本本体已进 git，
+  #   但本目录的副本仍可能被误删，缺了它「通过」的结论不覆盖脚本自检，所以保留
+  #   警告路径，并把发版路径（--ci）设为 fail-closed。
+  if [ "$REQUIRE_SCRIPT_TESTS" = "1" ]; then
+    echo "!! --ci：找不到 $SCRIPT_TEST，脚本自检这一批**完全没有跑**。"
+    echo "   没有它就没有脚本自检结论；发版基线数字不能建立在「没跑」之上。"
+    echo "   （预期位置就是上面这个路径，检查 dsh-launcher-poc/ 是否在、或 SRC 是否指错。）"
+    exit 1
+  fi
+  echo "!! 找不到 $SCRIPT_TEST（git 里 tracked 的文件本机却不在 —— 被误删或检出不全，本轮跳过）"
+  echo "   注意：这一批自检**本轮一条都没跑**，上面的通过结论不覆盖它。"
+  echo "   （发版路径请加 --ci 让这条变成失败。）"
 fi
