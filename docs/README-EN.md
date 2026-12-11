@@ -9,7 +9,7 @@
 > This project is **based on [Fold Craft Launcher](https://github.com/FCL-Team/FoldCraftLauncher) (GPL-3.0)**
 > and is likewise released under **GPL-3.0**.
 >
-> **Current version: `0.1.6-SNAPSHOT`** (code 132; fix26 has been built; for the latest build see the top of
+> **Current version: `0.1.6-SNAPSHOT`** (repo code 133; latest published build fix22 = code 132; for the latest build see the top of
 > [`RELEASES.md`](RELEASES.md)) — it will not be labelled `1.0.0` until dsh can be started, downloaded and
 > managed reliably.
 
@@ -53,8 +53,8 @@
   caching plugin `launcher-assets.mjs` + `version` markers at each level; `rootfs.tar.xz` is not in Git) ·
   3 jniLibs (`libproot.so` / `libproot-loader.so` / `libbusybox.so`)
 - **Gradle modules**: `:FCL` + `:ZipFileSystem`
-- **Verification**: build (Kotlin+Java+resources+Manifest) **BUILD SUCCESSFUL**; unit tests **1060/1060**;
-  script self-check **33/33**
+- **Verification**: build (Kotlin+Java+resources+Manifest) **BUILD SUCCESSFUL**; unit tests **1299 passed / 0 failed / 1 skipped**;
+  script self-check **55/55**; CI style gates green
 - **Entry points**: `SplashActivity` → first-run prerequisite page (`DshSetupActivity`, when the base is not
   ready) → **`DshMainActivity`** (three-page shell: Instances / Versions / Settings; no MC runtime gate,
   no EULA, no MC main screen)

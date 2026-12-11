@@ -13,15 +13,15 @@
 > `RELEASES.md` (per version, user-facing). This document keeps only the part that is "still not done / still not verified",
 > plus each round's **mandatory verification checklist** (T6).
 
-## Version progress (as of fix26)
+## Version progress (as of 2026-12-11)
 
 | Item | Value |
 |---|---|
 | Public version | `0.1.6-SNAPSHOT` (`dshVersion` in `gradle.properties`) |
-| Version code / fix label | `dshVersionCode=132` · `dshFixLabel=fix26` |
-| Current verification build | `0.1.6-SNAPSHOT-fix26` (released to Releases) |
-| Quality baseline | unit tests **1060/1060**; script self-check **33/33** |
-| On-device end to end | 0.1.6 (batch A) lit up; since then per-version on-device feedback has driven the fixes (fix1~fix26) |
+| Version code / fix label | `dshVersionCode=133` · `dshFixLabel=fix22` (workspace label keeps the last released round; sandbox P0 and the retro-review fixes are on main but **not yet packaged**) |
+| Latest published build | `0.1.6-SNAPSHOT-fix22` (code 132, newest on the Releases page). ⚠️ Older docs claimed "fix23–fix26 were published" — **not true**: after renumbering those tags were deleted; fix19–22 are the re-releases of the former fix23–26. There has never been a fix23+ tag on Releases |
+| Quality baseline | unit tests **1299 passed / 0 failed / 1 skipped** (`tools/run-tests.sh`); script self-check **55/55**; CI style gates green |
+| On-device end to end | 0.1.6 (batch A) lit up; since then per-version on-device feedback has driven the fixes (fix1~fix22) |
 
 > The single source of truth for the version number is `gradle.properties`; the "current version" in `RELEASES.md` / `README.md` must match it.
 
@@ -46,9 +46,14 @@
 | **T-D1** | Shipping identity switch: formal package name `com.dsh.fcl.androidlauncher` + new signing + not debuggable (brought forward and landed in fix6) | fix6, code 112 |
 | **T7 slimming** | rootfs `314,360,800 → 148,637,136` bytes (−52.7%), extracted 1436 → 862 MB; shipped to real devices since 0.1.3 | see `ROOTFS.md` |
 
-### fix7 ~ fix26 completion overview (per-version details in `RELEASES.md`)
+### fix7 ~ fix26 completion overview (old numbering; per-version details in `RELEASES.md`)
 
-| fix | Main delivery | Survey/critique source |
+> ⚠️ **This table uses the old numbering** (development rounds before the renumber). The precise
+> mapping to published names goes by `RELEASES.md` sections and tag contents (verified examples:
+> this table's fix13 "contract tests" = published fix09; fix23 "URL trust gate" = published fix19;
+> fix26 "providers survive" = published fix22).
+
+| fix (old) | Main delivery | Survey/critique source |
 |---|---|---|
 | fix7 | Deployment page live log panel, activity rows during install, startup smoke self-check + broken-tree self-healing | author's fix6 on-device feedback (BL-165~167, no separate report directory) |
 | fix8 | "Copy access link" exit (BL-168 🔴), five on-device problems on the deployment/log pages | R21, five tracks |
@@ -71,7 +76,7 @@
 | fix25 | Gate dialog body no longer clipped at large font sizes, and it scrolls (BL-231) | R45 |
 | fix26 | `launcher.patch.yml` is no longer overwritten wholesale, so user-configured providers survive (BL-246) | R45 |
 
-> fix23–fix26 were published on 2026-11-19 (they had been built but not uploaded).
+> The fix7–fix26 content above **was all published**, under the renumbered names fix06–fix22 (2026-11-28). The old claim "fix23–fix26 published 2026-11-19" referred to pre-renumbering builds; those tags were deleted and re-released as fix19–fix22 — no fix23-or-above tag exists on Releases.
 > this machine and in `output/`.
 
 ## P1 · UI restoration
@@ -88,7 +93,7 @@
 
 ## P2 · Runtime and stability
 
-### T6. On-device end-to-end acceptance (critical) — **0.1.6 lit up; current verification build fix26**
+### T6. On-device end-to-end acceptance (critical) — **0.1.6 lit up; latest published fix22 (repo already at code 133, unpackaged)**
 
 > **Added 2026-10-30: verification tools**
 > - **Whatever can run on a PC, don't push onto a real device**: `sh tools/host-dsh-check.sh` actually runs dsh on Windows,

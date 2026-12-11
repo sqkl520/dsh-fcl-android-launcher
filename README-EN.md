@@ -153,8 +153,8 @@ script self-check 40/40
 | Fix round **fix15** (R28: ghost-instance protection + call-site contract tests) | ✅ Released (code 125) |
 | Fix round **fix16** (R28: API key exposure warning + diagnosable empty-directory typo) | ✅ Released (code 126) |
 | Fix round **fix17** (R28: warn on empty directories + correct three inaccurate explanations) | ✅ Released (code 127) |
-| Fix round **fix18** (R29: stop re-prompting the WebView gate after copying the link + cache headers for front-end assets) | ✅ Released (code 128) |
-| Fix round **fix19** (R31+R32: URL adoption gate, page teardown/rebuild, script version marker) | ✅ Released (code 129) |
+| Fix round **fix18** (R29: the gate dialog no longer re-asks after a successful copy) — its notes once claimed scripts changed; they did not (see the erratum on Releases) | ✅ Released (code 128) |
+| Fix round **fix19** (R31+R32: URL trust gate, page re-creation, **scripts 11→13**: front-end asset cache plugin + `--patch` auto-retry) | ✅ Released (code 129) |
 | Fix round **fix20** (R33–R44: stricter log redaction, atomic pid/overlay/delete transactions, orphan cleanup no longer fails silently) | ✅ Released (code 130) |
 | Fix round **fix21** (R45: gate dialog body no longer clipped at large font sizes, and it scrolls) | ✅ Released (code 131) |
 | Fix round **fix22** (R45: `launcher.patch.yml` is no longer overwritten wholesale, so your configured providers survive) | ✅ Released (code 132, current) |

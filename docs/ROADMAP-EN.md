@@ -9,20 +9,25 @@
 > How to read it: **from top to bottom is the suggested order of work**. M1 is the prerequisite for everything
 > that follows (without a working real device, everything is on paper).
 >
-> **Revision record (2026-10-30)**: the project has reached **fix22** (`dshVersionCode=128`, unit tests 1060/1060,
-> script self-check 33/33); before this, the document had been stuck at the fix1 state. This pass only
+> **Revision record (2026-12-11, second correction)**: the 2026-10-30 record above ("fix22 / code 128 /
+> unit tests 1060") was accurate at the time; since then the project went through the renumbering (fix01~fix22)
+> and two merges (2026-12-10 sandbox P0, PR #11 → fd11675; 2026-12-11 retro-review fixes, PR #12 → b3b6e3b).
+> Current facts: **repo `dshVersionCode=133` (unpublished), unit tests 1299 passed / 0 failed / 1 skipped,
+> script self-check 55/55.** This pass only
 > **annotates and corrects**: achieved milestones are ticked with the date noted, outdated "plans" are rewritten to
 > match the code and what was actually delivered, and **historical milestones and original acceptance steps are kept
 > in full** (delete them and you can no longer see why the order was chosen).
 
 ---
 
-## Where we are now (as of 2026-11-19: fix26 / code 132, **released**)
+## Where we are now (as of 2026-12-11: repo code 133 / latest release fix22)
 
-> **Code and public releases are now aligned**: the latest code is **fix26**
-> (`dshVersionCode=132`, unit tests 1060/1060, script self-check 33/33), and the latest public release
-> is also **`v0.1.6-SNAPSHOT-fix26`**. fix23–fix26 had been built but not published to the Releases
-> page; that was completed on 2026-11-19.
+> **Code is ahead of the public releases**: repo main is b3b6e3b (`dshVersionCode=133`), while the
+> latest published build is **`v0.1.6-SNAPSHOT-fix22`** (code 132). ⚠️ Older docs claimed "fix23–fix26
+> were published on 2026-11-19" — **not true**: after the renumbering those tags were deleted and their
+> content re-released as fix19–fix22; the Releases page has never had a fix23-or-above tag.
+> What main has beyond the published build: sandbox probe wiring (four isolation levels) and the
+> retro-review fixes (port-smuggling gate, signing consistency check, `--ci` fail-closed, guard fixes).
 
 **The shell rework (M0) is fully complete** (phases 0~4, including the de-Material wrap-up, see `design/app-shell.md`):
 the app goes straight into the dsh shell on launch, the main menu has three switchable pages (Instances / Versions / Settings), and there is no MC runtime gate.
@@ -60,7 +65,7 @@ M5's "distributable signed APK" was achieved by fix6 (T-D1 brought forward). For
 | **M1 First light on a real device** | Get end to end working once on one real device | Must do, **achieved (2026-10-11, 0.1.6)** | base code in place, real device working |
 | **M2 Stability** | Install/start/stop repeatedly on a real device without crashing, hanging or crosstalk | Must do, **code hardening essentially complete (around 2026-10-06), on-device criteria not met** | M1 |
 | **M3 Experience polish** | From "usable" to "comfortable" | Should do, **partial** (read-only size display / retry on first run done) | M2 |
-| **M4 Testability and engineering** | Defects get caught by automation instead of manual review | Should do, **partial** (1060 unit tests + contract tests; service layer and CI still missing) | parallel to M2/M3 |
+| **M4 Testability and engineering** | Defects get caught by automation instead of manual review | Should do, **partial** (1299 unit tests + contract tests + dual style gates (full checkstyle / changed-lines ktlint, since 2026-12); service-layer CI still missing) | parallel to M2/M3 |
 | **M5 Distribution and ecosystem** | Ship it to other people; keep up with dsh upstream | Could do, **partial** (signed APK + fixN channel in use; rootfs distribution/compatibility matrix not done) | M3 |
 | **M6 Capability expansion** | More device form factors, more profiles/plugins | Long term, **not started** | M5 |
 
@@ -238,7 +243,7 @@ This milestone digests the reliability items from the earlier round reports that
 **Goal**: turn defects that "only show up when a human reviews the code" into ones "automation can catch". Several P0s in the first four rounds were
 only found by manually checking the Android documentation (such as the foreground service that always crashes); that class should be caught by tests.
 
-> **Current state (2026-10-30)**: unit tests have grown from **148 cases** then to **1060 cases / all 1060 green**, script self-check 33/33.
+> **Current state (2026-12-11)**: unit tests have grown from the initial **148 cases** to **1299 passed / 0 failed / 1 skipped**, script self-check 55/55 (1060 / 33 as of 2026-10-30; steady growth across the R49–R52 lines since).
 > **What was actually done is "making the decision core testable"**: the decisions inside fixes were extracted into top-level pure functions with no Android
 > dependencies, pinned down by `DshRuntimeRaceTest` / `R24StateMachineTest` etc.; from R26 on, "pure function + pipeline assertions"
 > were added (`reconcileInstalling` etc.). **What was not done is the service layer itself** (`DshRuntimeService`'s
@@ -253,7 +258,7 @@ only found by manually checking the Android documentation (such as the foregroun
 - **Inject "process/time/Context" into the `DshRuntime` state machine** ◐ Half done: the decision core (state ownership, reuse criteria,
   pid file ownership) has been extracted into pure functions with unit tests; but "process/time/Context" themselves are still not injected, so the
   on-device timing (stopping fully before starting, kill races) can only be verified on a real device, and unit tests cannot cover it.
-- **Move to CI** ❌ Not done: wire the three verifications (full `compileDebugKotlin`, script self-check **33 items**, JVM unit tests **1060 cases**)
+- **Move to CI** 🔶 Partially done: the dual style gates (full checkstyle + changed-lines ktlint) have run on real PRs since 2026-12; still missing wiring the three heavy verifications (full `compileDebugKotlin`, script self-check **55 items**, JVM unit tests **1299 cases**)
   into CI; the Gradle ksp stall under the offline sandbox remains (`run-compile.sh` now works around it with `--offline`).
 - **Fix the aapt2 errors in `strings.xml`** ❌ Not done (**low priority**, does not block releases): `values-de/fa/ja/pt-rBR/ru` etc. report
   `multiple substitutions in non-positional format`. **The fifth round confirmed these are "warnings", not "errors", and do not block
@@ -263,7 +268,7 @@ only found by manually checking the Android documentation (such as the foregroun
 
 **Completion criteria**
 - [ ] `DshRuntimeService` / `DshRuntime` critical paths have unit tests — **half**: the `DshRuntime` side has extracted pure functions that
-      are pinned down (`DshRuntimeRaceTest` / `R24StateMachineTest` etc., the 1060 cases include R28's call-site contract tests);
+      are pinned down (`DshRuntimeRaceTest` / `R24StateMachineTest` etc., the 1299 cases include R28 call-site contracts and the R51/R52 sandbox cases);
       the `DshRuntimeService` side **has none** (no Robolectric, `startForeground` timing still relies on code review)
 - [ ] CI runs the three lines compile + scripts + unit tests (**there is no `.github/workflows`**; currently only `release.sh` run by hand)
 - [x] `assembleDebug` is no longer blocked by strings resource errors (the fifth round confirmed they are only warnings; `output/` has accumulated 22 fix builds, fix1~fix22)
