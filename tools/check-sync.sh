@@ -69,30 +69,42 @@ case "$CODE" in
       #   扫全部 tag 是秒级。这个脚本每次体检都要跑，两分钟不可接受。
       #   复验：time git grep -n '^dshVersionCode=' $(git tag --list 'v*') -- gradle.properties
       #   （不写 set +e / set -e：本脚本没有 set -e，那对会把它永久打开。见第 2 段注释。）
-      TAG_CODES=$(git -C "$SRC" grep -n '^dshVersionCode=' $(git -C "$SRC" tag --list 'v*') \
-                    -- gradle.properties 2>/dev/null | tr -d '\r')
-      MAX_OTHER=0; MAX_OTHER_TAG=""; DUP_TAG=""
-      # IFS 用换行：tag 名里不会有空格，但路径里可能有 —— 按行读最稳
-      _oldifs=$IFS; IFS='
-'
-      for _line in $TAG_CODES; do
-        _t=${_line%%:*}
-        _rest=${_line#*:}
-        _c=${_rest##*dshVersionCode=}
-        case "$_c" in ''|*[!0-9]*) continue ;; esac
-        [ "$_t" = "$CUR_TAG" ] && continue
-        [ "$_c" = "$CODE" ] && DUP_TAG="$_t"
-        if [ "$_c" -gt "$MAX_OTHER" ]; then MAX_OTHER="$_c"; MAX_OTHER_TAG="$_t"; fi
-      done
-      IFS=$_oldifs
-      if [ -n "$DUP_TAG" ]; then
-        bad "dshVersionCode=$CODE 与已发布 tag $DUP_TAG 重复（同 code 不同内容 ⇒ 用户机上 INSTALL_FAILED_UPDATE_INCOMPATIBLE）"
-      elif [ "$MAX_OTHER" -eq 0 ]; then
-        warn "除当前 fix 外没有其他带 dshVersionCode 的 tag，跳过单调性检查（首个版本？）"
-      elif [ "$CODE" -le "$MAX_OTHER" ]; then
-        bad "dshVersionCode=$CODE 没有严格大于其他已发布 tag 的最大值 $MAX_OTHER（$MAX_OTHER_TAG）→ 本该是 $((MAX_OTHER + 1)) 或更大"
+      # ★ 仓库里一个 v* tag 都没有时（刚 init 的仓 / 干净演示仓），`git grep` 不带任何
+      #   tag 参数会退化为扫**工作区**：行形如 `gradle.properties:31:dshVersionCode=133`
+      #   （无 tag 前缀），下面 `_t=${_line%%:*}` 会解析出假 tag "gradle.properties"，
+      #   若 code 恰好等于 CODE 就误报撞号、整个脚本 FAIL。本段原有的注释一直承诺
+      #   「没有 tag 时 warn 跳过（首个版本？）」，这里补上真正的空判：先取 tag 列表，
+      #   空则 warn 后整段跳过。
+      _all_tags=$(git -C "$SRC" tag --list 'v*' | tr -d '\r')
+      if [ -z "$_all_tags" ]; then
+        warn "没有任何 v* tag，跳过 versionCode 单调性检查（首个版本？）"
       else
-        ok "dshVersionCode=$CODE 严格大于其他已发布 tag 的最大值 $MAX_OTHER（单调）"
+        # $_all_tags 不加引号展开是故意的 —— tag 名不含空格（与原 $(git tag --list) 同理）。
+        TAG_CODES=$(git -C "$SRC" grep -n '^dshVersionCode=' $_all_tags \
+                      -- gradle.properties 2>/dev/null | tr -d '\r')
+        MAX_OTHER=0; MAX_OTHER_TAG=""; DUP_TAG=""
+        # IFS 用换行：tag 名里不会有空格，但路径里可能有 —— 按行读最稳
+        _oldifs=$IFS; IFS='
+'
+        for _line in $TAG_CODES; do
+          _t=${_line%%:*}
+          _rest=${_line#*:}
+          _c=${_rest##*dshVersionCode=}
+          case "$_c" in ''|*[!0-9]*) continue ;; esac
+          [ "$_t" = "$CUR_TAG" ] && continue
+          [ "$_c" = "$CODE" ] && DUP_TAG="$_t"
+          if [ "$_c" -gt "$MAX_OTHER" ]; then MAX_OTHER="$_c"; MAX_OTHER_TAG="$_t"; fi
+        done
+        IFS=$_oldifs
+        if [ -n "$DUP_TAG" ]; then
+          bad "dshVersionCode=$CODE 与已发布 tag $DUP_TAG 重复（同 code 不同内容 ⇒ 用户机上 INSTALL_FAILED_UPDATE_INCOMPATIBLE）"
+        elif [ "$MAX_OTHER" -eq 0 ]; then
+          warn "除当前 fix 外没有其他带 dshVersionCode 的 tag，跳过单调性检查（首个版本？）"
+        elif [ "$CODE" -le "$MAX_OTHER" ]; then
+          bad "dshVersionCode=$CODE 没有严格大于其他已发布 tag 的最大值 $MAX_OTHER（$MAX_OTHER_TAG）→ 本该是 $((MAX_OTHER + 1)) 或更大"
+        else
+          ok "dshVersionCode=$CODE 严格大于其他已发布 tag 的最大值 $MAX_OTHER（单调）"
+        fi
       fi
     else
       warn "不在 git 仓库里，跳过 versionCode 单调性检查"
@@ -185,7 +197,10 @@ done
 #   这里只 WARN 不 FAIL：是否发布是人的决定，脚本不该替他决定。
 FIXLBL=$(sed -n 's/^dshFixLabel=//p' "$PROPS" 2>/dev/null | tr -d '\r' | head -1)
 if [ -n "$FIXLBL" ]; then
-  # 只在能拿到远端时比对（离线检查跳过，避免把"查不到"报成"没发布"）
+  # ★ 必须双重门控：外层看 $OFFLINE。原写法只有注释里的"离线跳过"意图，实际这段在
+  #   --offline 时照样 `git ls-remote --tags origin` —— 弱网下实测挂 10.7s 才超时，
+  #   与文件头「--offline 不联网」的承诺相悖。ls-remote 拿不到远端本来就有"退回本地
+  #   tag"的分支，离线时直接走那个分支即可，不必先去网上撞一次。
   if command -v git >/dev/null 2>&1; then
     # ★ R49 修正：必须读**远端** tag，不能用 `git tag --list`（那是本地的）。
     #   实测本机 32 个 tag、远端 46 个 —— 差的正是 fix27~fix40，因为从来没
@@ -195,13 +210,26 @@ if [ -n "$FIXLBL" ]; then
     #   比不报更有害：下次有人据此去补发，会发现已经发过了。
     #   `ls-remote` 直接问远端，不依赖本地是否 fetch 过。
     #   失败时（离线 / 无权限）退回本地 tag，并把结论标成"未核实"而不是"没发布"。
-    _remote_tags=$(git -C "$SRC" ls-remote --tags origin 2>/dev/null | sed -n 's|.*refs/tags/||p' | grep -v '\^{}' )
+    if [ "$OFFLINE" = "0" ]; then
+      _remote_tags=$(git -C "$SRC" ls-remote --tags origin 2>/dev/null | sed -n 's|.*refs/tags/||p' | grep -v '\^{}' )
+    else
+      _remote_tags=""
+    fi
     if [ -n "$_remote_tags" ]; then
-      _latest_tag=$(printf '%s\n' "$_remote_tags" | grep -E '^v.*-fix[0-9]+$' | sort -V 2>/dev/null | tail -1)
+      # ★ 远端 tag 排序必须留退路：busybox sort 不支持 -V 时会报错（被 2>/dev/null 吞）
+      #   且输出空 → _latest_tag 空 → 整条检查静默消失。照 run-tests.sh axjar() 的
+      #   成熟形态：先收进变量，sort -V 失败（结果为空）换字典序 sort。
+      _tagcands=$(printf '%s\n' "$_remote_tags" | grep -E '^v.*-fix[0-9]+$')
+      _latest_tag=$(printf '%s\n' "$_tagcands" | sort -V 2>/dev/null | tail -1)
+      [ -n "$_latest_tag" ] || _latest_tag=$(printf '%s\n' "$_tagcands" | sort | tail -1)
       _tag_source="远端"
     else
       _latest_tag=$(git -C "$SRC" tag --list 'v*-fix*' --sort=-v:refname 2>/dev/null | head -1 | tr -d '\r')
-      _tag_source="本地（未取到远端，结论不可靠）"
+      if [ "$OFFLINE" = "1" ]; then
+        _tag_source="本地（--offline，未询问远端）"
+      else
+        _tag_source="本地（未取到远端，结论不可靠）"
+      fi
     fi
     _latest_tag=$(printf '%s' "$_latest_tag" | tr -d '\r\n')
     if [ -n "$_latest_tag" ]; then

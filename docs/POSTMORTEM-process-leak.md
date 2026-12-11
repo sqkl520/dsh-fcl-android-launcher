@@ -374,7 +374,7 @@ elseif ($c -match '/[\/]bin[\/]node/') { $cat = 'stub-node' }
 | 文件 | 改动 |
 |------|------|
 | `dsh-launcher-poc/scripts/test-scripts-posix.sh` | 5 处启动加 `exec` + `TMPDIR="$SANDBOX"`；新增 `stop_instance`；`track_bg` 登记 pid 与沙箱；EXIT/INT/TERM 兜底；每用例加"无残留"断言 |
-| `tools/run-tests.sh` | 读 `$SELFCHECK_PIDFILE` 清理残留进程与沙箱；`--ci` / `--allow-all-skipped` 参数 |
+| `tools/run-tests.sh` | 读 `$SELFCHECK_PIDFILE` 清理残留进程与沙箱（`--ci` 参数是 2026-12-11 的存量锐评修复线补的，不属于本 PR） |
 
 **验证**：全量 `TOTAL=1258 FAILED=0 SKIPPED=1 RAN=1257`；脚本自检 `PASS=55 FAIL=0`（沙箱接线 P0 补 4 个 verdict 判据用例 + §13 端到端断言后）；
 连跑 3 次 `start-dsh.sh` 残留恒为 0；10 秒采样无新生。

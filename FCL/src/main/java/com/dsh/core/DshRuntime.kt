@@ -4112,9 +4112,6 @@ object UrlScanner {
      */
     private val MARKER_PORT = Regex("""(?i)READY\s+port=(\d+)""")
 
-    /** 只要 host:port（用于 start-dsh.sh 打印的 `listening http://127.0.0.1:8080` 之类） */
-    private val ANY_URL = Regex("""https?://(?:[\w\-.]+|\d+\.\d+\.\d+\.\d+):(\d+)""")
-
     fun findAuthenticatedUrl(line: String): String? =
         AUTH_URL.find(line)?.value?.takeIf { hasHttpScheme(it) }
 
@@ -4151,10 +4148,23 @@ object UrlScanner {
     fun findMarkerPort(line: String): Int? =
         MARKER_PORT.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
 
-    fun portOf(url: String): Int? = runCatching {
-        val p = java.net.URI(url).port
-        if (p > 0) p else null
-    }.getOrNull() ?: ANY_URL.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    /**
+     * ★ 锐评 M1（2026-12-11）：取 URL 的**权威段（authority）端口**——只信 `java.net.URI`，
+     * **不回退正则**（先例与理由同 [hostOf]）。
+     *
+     * 旧实现曾回退 `ANY_URL` 正则对**整个 URL**（含 query）再扫一次端口：URI 端口 <= 0 时
+     * `portOf("http://127.0.0.1/img?u=http://x:3080/x")` 会把 query 里内嵌 URL 的 3080 当成
+     * 请求端口返回——而请求实际发往 80。[subresourceOriginAllowed] / [webUiPortAllowed] /
+     * [adoptionPortMatches] 等门用它判端口，等于对 expectedPort=3080 的页面**放行**（端口走私）。
+     *
+     * 取严方向：解析不出权威段端口（URI 抛异常、端口缺省、显式 0）→ `null`，
+     * 由调用方按**拒**处理（各门的"取不出端口 = 不采信"口径）。
+     */
+    fun portOf(url: String): Int? =
+        runCatching {
+            val p = java.net.URI(url).port
+            if (p > 0) p else null
+        }.getOrNull()
 
     /**
      * ★ F2（R31）：取 host（只取 `java.net.URI`，**不回退正则**）。

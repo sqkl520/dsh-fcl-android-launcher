@@ -18,6 +18,9 @@
 # ★ 用 `mv` 而不是 `cp` 把 Gradle 产物搬到 output：避免同时存在「Gradle 产物 + output + 快照」
 #   三份 300MB 的副本（工作区磁盘常年在 90%+）。Gradle 下次打包会重新生成，不受影响。
 # ★ 不要写 /tool_outputs：它不是挂载点，只是沙箱内临时目录，设备端不存在。
+# ★ 环境变量 DSH_ALLOW_RESIGN=1（第四查·签名一致性的逃生门，用法见下方第四查注释）：
+#   新旧包指纹不一致时不再 exit 1 拦死，只打 [warn] 放行 —— 仅供**有意换签名**
+#   （如密钥轮换）时使用，用后请留痕（写明为什么换签名）。
 set -eu
 
 # 本仓库根 = 脚本所在目录的上一级（脚本已移入 tools/，不再硬编码 /workspace）
@@ -112,7 +115,12 @@ fi
 # 而且不依赖网络（不用去 GitHub Release 拉）。
 #
 # 拿不到基准时（首次出包 / 没有旧包）**跳过并明说**，不静默放行也不挡死链 ——
-# 与上面 aapt2 缺失的处理口径一致。
+# 与上面 aapt2 缺失的处理口径一致。基准选取同样要求"指纹读得出"：output/ 里的
+# *.relabeled.apk 之类，apksigner 会因缺 META-INF 报错、指纹为空，拿它当基准只会
+# 让比较恒假、第四查静默打绿 —— 所以这样的候选一律跳过，循环耗尽就明说跳过。
+#
+# 有意换签名（如密钥轮换）时的逃生门：设 DSH_ALLOW_RESIGN=1 重跑，指纹不一致
+# 降级为 [warn]（不 exit 1）。它只豁免"指纹不一致"这一条，豁免不了"基准/指纹缺失"。
 APKSIGNER=""
 for c in "${ANDROID_HOME:-}/build-tools/"*/apksigner "${SDK}/build-tools/"*/apksigner.bat "${SDK}/build-tools/"*/apksigner.exe "${SDK}/build-tools/"*/apksigner; do
   # ★ 不能只用 [ -x ]：Windows 下 apksigner.bat 的权限位是 0644，-x 恒为假，
@@ -126,22 +134,37 @@ done
 if [ -n "$APKSIGNER" ]; then
   _fp_of() { "$APKSIGNER" verify --print-certs "$1" 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d '\r'; }
   NEW_FP=$(_fp_of "$APK")
-  # 找最近一个**不是本次目标**的已存在包当基准
+  # 找最近一个**不是本次目标**且**指纹读得出**的已存在包当基准。
+  # ★ 只排除同名不够：output/ 里可能有指纹读不出的包（如 *.relabeled.apk，apksigner
+  #   报 Missing META-INF）。拿它当基准 OLD_FP 为空 → 比较整体为假 → 第四查静默打绿。
+  #   所以循环内先算指纹，读不出就 continue；选中时把指纹一起带走（BASELINE_FP），
+  #   下面直接用，不再二次调 _fp_of。
   BASELINE=""
+  BASELINE_FP=""
   for old in $(ls -t "$OUT_DIR"/*.apk 2>/dev/null | head -6); do
     [ "$(basename "$old")" = "${NAME}.apk" ] && continue
-    BASELINE="$old"; break
+    _fp=$(_fp_of "$old")
+    [ -z "$_fp" ] && continue
+    BASELINE="$old"
+    BASELINE_FP="$_fp"
+    break
   done
   if [ -n "$NEW_FP" ] && [ -n "$BASELINE" ]; then
-    OLD_FP=$(_fp_of "$BASELINE")
-    if [ -n "$OLD_FP" ] && [ "$NEW_FP" != "$OLD_FP" ]; then
+    if [ "$NEW_FP" != "$BASELINE_FP" ]; then
       echo "!! 签名与上一版不一致 —— 已装旧版的用户将无法覆盖升级（INSTALL_FAILED_UPDATE_INCOMPATIBLE）"
       echo "   本次：$NEW_FP"
-      echo "   旧版：$OLD_FP（$(basename "$BASELINE")）"
-      echo "   如果这是有意换签名（如密钥轮换），请手工确认后重跑；否则检查 signingConfig。"
-      exit 1
+      echo "   旧版：$BASELINE_FP（$(basename "$BASELINE")）"
+      if [ -n "${DSH_ALLOW_RESIGN:-}" ]; then
+        echo "   [warn] DSH_ALLOW_RESIGN=1 已设，跳过拦截 —— 确属有意换签名请留痕（为什么换、换成了什么）。"
+      else
+        echo "   如果这是有意换签名（如密钥轮换），设置 DSH_ALLOW_RESIGN=1 重跑；否则检查 signingConfig。"
+        exit 1
+      fi
+    else
+      echo "   第四查（签名一致性）通过 ✓ 与 $(basename "$BASELINE") 同指纹"
     fi
-    echo "   第四查（签名一致性）通过 ✓ 与 $(basename "$BASELINE") 同指纹"
+  elif [ -z "$BASELINE" ]; then
+    echo "   [warn] 第四查（签名一致性）跳过：output/ 里没有可读指纹的基准包"
   else
     echo "   [warn] 无法核对签名（基准包或指纹缺失：NEW=${NEW_FP:-无} BASE=${BASELINE:-无}）"
   fi
