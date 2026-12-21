@@ -416,14 +416,16 @@ Version %1$s</string>
     <!-- 列表分隔符：中文用顿号、英文用逗号。走在资源里而不是写死在代码里 —— 顿号是中文的
          排版习惯，英文标点混进中文句子一样是"没做完的本地化"。 -->
     <string name="dsh_list_separator">", "</string>
-    <!-- R1b（BL-026）：WebView 版本过旧提示 -->
-    <string name="dsh_webview_compat_title">System WebView is too old</string>
+    <!-- P1（fix/webview-polyfill）：这句标题只在兼容层没能接管时出现（旧门禁框 / 注入失败 /
+         版本低于下限 / 版本读不出）。兼容层已为本次 origin 注入成功时 ensureSupported 直接放行，不弹框。 -->
+    <string name="dsh_webview_compat_title">WebView compatibility</string>
     <!-- BL-206：unknown 档（读不出版本）的独立标题。此前复用上面那条 ⇒ 标题断言"版本过旧"，
          正文却说"无法识别版本"，自相矛盾；同一句话里归因也不成立。 -->
     <string name="dsh_webview_compat_unknown_title">Cannot determine WebView version</string>
     <!-- BL-184：不再承诺"外部浏览器一定能打开"——外部浏览器内核同样可能过旧（白屏/无响应），
-         所以把「复制链接」抬成第一推荐。%1$d 仍是要求的最低主版本号（DshResourceFormatTest 已登记）。 -->
-    <string name="dsh_webview_compat_message">The current WebView is too old (dsh needs version %1$d or newer), so the UI may stay blank or stop responding. Note: external browsers also need a recent engine — the browser built into many phones is outdated too and may show the same blank page. Recommended: tap "Copy link" and paste the credentialed address into an up-to-date browser, or update WebView first and try again.</string>
+         所以把「复制链接」抬成第一推荐。%1$d 仍是 dsh 需要的原生 WebView 主版本号（DshResourceFormatTest 已登记）。
+         P1：措辞从"太旧、必崩"改为"尚未启用兼容层"，因为 114 上兼容层已能接管；这里只描述未接管的情形。 -->
+    <string name="dsh_webview_compat_message">This WebView is running without the document-start compatibility layer (dsh needs WebView %1$d+ natively), so parts of dsh may stay loading or not respond. Tap "Continue" to try anyway, or tap "Copy link" and paste the credentialed address into an up-to-date browser. Note that the browser built into many phones is outdated too.</string>
     <!-- R30/BL-223：**实测后改写的主文案**（真机 Android 10 设备 / WebView 版本过旧 验过）。
          旧文案说"界面可能白屏或没有响应"——**不准确**。实测表现是：界面**正常打开、
          能看**，但任何需要后端的操作都是死的（选工作区永远"正在加载"、发不出消息、
@@ -431,7 +433,9 @@ Version %1$s</string>
          这比白屏更难诊断，所以文案必须把"能看≠能用"这件事说破。
          %1$s = 具体缺失的 API（例如 "Promise.withResolvers (needs 119+)"），
          由运行期真探测得出，不是照版本号猜的。 -->
-    <string name="dsh_webview_compat_message_missing">This device\'s WebView is missing APIs that dsh requires: %1$s. dsh will open and look normal, but it will not actually work — choosing a workspace, sending messages and opening settings all silently fail with no error message. The recommended fix is to tap "Open in browser" — it also copies the link, so if the browser says authentication is required, long-press the address bar and paste. If you already have Chrome, Edge or Firefox, you can tap "Copy link" and paste it yourself instead. Updating Android System WebView in your app store also works if your phone allows it. Continuing in this app will not make those features work.</string>
+    <!-- P1：只在兼容层未接管（旧门禁框）且探测出仍缺失的 API 时使用；已被兼容层补上的 API
+         在探测结果里是 "(polyfilled)"，不会传进 %1$s。 -->
+    <string name="dsh_webview_compat_message_missing">This WebView is missing APIs that dsh requires, and the compatibility layer is not active: %1$s. dsh may open and look normal while choosing a workspace, sending messages or opening settings silently fail. Tap "Continue" to try anyway, or tap "Browser" to open dsh in another browser (the link is copied too), or update Android System WebView if your phone allows it.</string>
     <!-- BL-185：版本串读不出（厂商非标格式）时单独一套文案，把"复制链接"作为第一推荐。
          BL-206：正文不再重复"无法识别版本"（那是标题的话），改为直接陈述读到的原文 ——
          标题 + 正文各说一遍同一件事，会让用户以为框里有两处独立的判断。 -->

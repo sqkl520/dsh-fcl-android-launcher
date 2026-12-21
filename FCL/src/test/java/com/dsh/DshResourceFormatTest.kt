@@ -156,8 +156,9 @@ class DshResourceFormatTest {
         "dsh_webview_compat_message" to arrayOf<Any>(119),
         // R30/BL-223：%1$s = 运行期真探测出的缺失 API 列表（用 ", " 连接）。
         // 真机（Android 10 设备 / WebView 版本过旧）实测的样子就是这两项。
-        "dsh_webview_compat_message_missing" to
-            arrayOf<Any>("Promise.withResolvers (needs 119+), AbortSignal.any (needs 116+)"),
+        // P1（fix/webview-polyfill）：这些 key 的门禁文案改为"未启用兼容层"；
+        // 缺 API 那条仍保留 %1$s = 缺失 API 列表。
+        "dsh_webview_compat_message_missing" to arrayOf<Any>("Promise.withResolvers (needs 119+), AbortSignal.any (needs 116+)"),
         // BL-185（R22）：%1$s = WebView 读到的 versionName 原文（**只在非 null 时**走这条；
         // null 走下面无占位符的 no_name 那条 —— BL-206 不再往文案里塞英文 "unknown"）
         "dsh_webview_compat_unknown_version" to arrayOf<Any>("V114.0.5.302"),

@@ -388,18 +388,18 @@
     <string name="dsh_preflight_missing_script">缺少指令碼 %1$s（執行環境底座未解壓縮）</string>
     <string name="dsh_list_separator">、</string>
     <!-- R1b（BL-026）：WebView 版本過舊提示 -->
-    <string name="dsh_webview_compat_title">系統 WebView 版本過舊</string>
+    <string name="dsh_webview_compat_title">WebView 相容性提示</string>
     <!-- BL-206：unknown 檔（讀不出版本）的獨立標題 —— 標題不該斷言「過舊」這件我們沒有證據的事 -->
     <string name="dsh_webview_compat_unknown_title">無法辨識 WebView 版本</string>
     <!-- BL-184：不再承諾「外部瀏覽器一定能開啟」——外部瀏覽器核心同樣可能過舊（白屏/無回應），
          把「複製連結」抬成第一推薦。%1$d 是最低主版本號。 -->
-    <string name="dsh_webview_compat_message">目前的 WebView 過舊（dsh 需要 %1$d 以上版本），介面可能一直白屏或沒有回應。注意：外部瀏覽器同樣需要較新的核心——不少手機內建的瀏覽器核心也舊，開啟後可能一樣白屏。建議做法：點「複製連結」，把帶憑據的位址貼到已更新的瀏覽器裡開啟；或先更新 WebView 再重試。</string>
+    <string name="dsh_webview_compat_message">目前的 WebView 未啟用 document-start 相容層（dsh 原生需要 %1$d 以上版本），部分功能可能一直載入或沒有回應。可以點「仍要繼續」試一試；也可以點「複製連結」，把帶憑據的位址貼到已更新的瀏覽器裡開啟。注意：不少手機內建的瀏覽器核心也舊。</string>
     <!-- R30/BL-223：實測後改寫的主文案（真機 Android 10 设备 / WebView 版本过旧 驗過）。
          舊文案說「介面可能白屏或沒有回應」——**不準確**。實測是：介面正常開啟、能看，
          但任何需要後端的操作都是死的（選工作區永遠「正在載入」、發不出訊息、設定打不開），
          而且沒有任何錯誤訊息，使用者只會覺得「卡」/「慢」。這比白屏更難診斷。
          %1$s = 具體缺少的 API（執行期真探測得出，不是照版本號猜的）。 -->
-    <string name="dsh_webview_compat_message_missing">本機 WebView 缺少 dsh 必需的介面：%1$s。dsh 介面會正常開啟、看起來沒問題，但實際上無法使用——選擇工作區、傳送訊息、開啟設定都會靜默失敗，不會有任何錯誤訊息。建議做法是點「前往瀏覽器」——連結會自動複製一份，瀏覽器裡若提示需要認證，長按網址列貼上即可。如果你已裝了 Chrome、Edge、Firefox 等，也可以點「複製連結」自己貼上。在應用程式商店更新「Android System WebView」也可能有效（取決於手機是否允許更新）。在這台裝置上點「仍要繼續」不會讓這些功能恢復。</string>
+    <string name="dsh_webview_compat_message_missing">本機 WebView 仍缺少 dsh 必需的介面，且相容層未生效：%1$s。dsh 介面可能正常開啟，但選擇工作區、傳送訊息、開啟設定會靜默失敗。可以點「仍要繼續」試一試，或點「瀏覽器」在外部瀏覽器開啟（連結會自動複製一份），或在手機允許時更新「Android System WebView」。</string>
     <!-- BL-185：版本字串讀不出（廠商非標準格式）時單獨一套文案，把「複製連結」作為第一推薦。
          BL-206：正文不再重複「無法辨識版本」（那是標題的話），改為直述讀到的原文 -->
     <string name="dsh_webview_compat_unknown_version">系統回報的 WebView 版本為「%1$s」。為避免白屏，建議直接用「複製連結」在較新的瀏覽器開啟，或更新 WebView 後重試。</string>

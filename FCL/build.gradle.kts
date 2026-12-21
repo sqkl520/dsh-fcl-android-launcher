@@ -231,6 +231,7 @@ dependencies {
     implementation(libs.glide)
     implementation(libs.datastore)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.webkit)
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation(libs.androidx.test.runner)

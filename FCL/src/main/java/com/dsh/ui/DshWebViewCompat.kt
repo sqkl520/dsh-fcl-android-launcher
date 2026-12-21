@@ -50,6 +50,15 @@ import com.tungsten.fcllibrary.component.dialog.FCLAlertDialog
  * 宿主 Activity 在 `onDestroy` 时请调 [dismissCompatDialog]（幂等）防窗口泄漏。
  * BL-140：宿主在检测到"老 WebView 上 SPA 崩坏"时还可再次主动弹一次（带升级指引），
  * 见 `DshWebViewActivity.maybeShowCrashUpgradeHint` —— 一次性放行（compatOk）不覆盖此路径。
+ *
+ * ## P1（fix/webview-polyfill）：document-start 兼容层
+ * Android 10 真机的系统 WebView 114 无法升级。宿主在每次 `loadUrl` 之前用
+ * [DshWebViewPolyfillInstaller.install] 给当前 WebView 实例注册 [DshWebViewPolyfill.SCRIPT]
+ * （只匹配本次加载 URL 的回环 origin），在页面脚本之前补齐 `Promise.withResolvers`、
+ * `AbortSignal.any` 等缺失 API。版本在 [[DshWebViewPolyfill.MIN_POLYFILL_WEBVIEW_MAJOR], 119)
+ * 且该 origin 注入成功时，[ensureSupported] **静默放行**（不再弹"必崩"框）；
+ * 注入失败、版本低于下限或版本读不出时仍走原来的门禁框。诊断探测仍保留，并用
+ * `__dshPolyfill` 标记区分"原生缺失"与"兼容层已补"。
  */
 object DshWebViewCompat {
 
@@ -86,12 +95,37 @@ object DshWebViewCompat {
      */
     private const val API_PROBE_JS = """
         (function () {
-          var missing = [];
-          if (typeof Promise.withResolvers !== 'function') missing.push('Promise.withResolvers (needs 119+)');
-          if (typeof AbortSignal.any !== 'function') missing.push('AbortSignal.any (needs 116+)');
-          return missing.join('\u0001');
+          var issues = [];
+          function check(name, owner, key, needs) {
+            var fn;
+            try { fn = owner[key]; } catch (e) { fn = undefined; }
+            if (typeof fn !== 'function') {
+              issues.push(name + ' (needs ' + needs + ')');
+            } else if (fn.__dshPolyfill === true) {
+              issues.push(name + ' (polyfilled)');
+            }
+          }
+          check('Promise.withResolvers', Promise, 'withResolvers', '119+');
+          check('Promise.try', Promise, 'try', '128+');
+          check('AbortSignal.any', AbortSignal, 'any', '116+');
+          check('AbortSignal.timeout', AbortSignal, 'timeout', '103+');
+          check('Object.groupBy', Object, 'groupBy', '117+');
+          check('Map.groupBy', Map, 'groupBy', '117+');
+          check('URL.parse', URL, 'parse', '126+');
+          check('URL.canParse', URL, 'canParse', '120+');
+          return issues.join('\u0001');
         })()
     """
+
+    /** [API_PROBE_JS] 给"由兼容层补上、并非原生"的条目标的后缀。 */
+    private const val PROBE_POLYFILLED_SUFFIX = " (polyfilled)"
+
+    /**
+     * 探测结果里这一项是否是"兼容层已补上"（而非仍然缺失）。
+     * 门禁文案只应把仍然缺失的 API 说成 missing；polyfilled 只写日志。
+     */
+    internal fun probeItemIsPolyfilled(item: String): Boolean =
+        item.endsWith(PROBE_POLYFILLED_SUFFIX)
 
     /**
      * 解析 [API_PROBE_JS] 的 `evaluateJavascript` 回包。
@@ -342,6 +376,8 @@ object DshWebViewCompat {
         onDialogWillShow: (() -> Unit)? = null,
         onLater: (() -> Unit)? = null,
         probeHost: android.webkit.WebView? = null,
+        polyfillInjected: Boolean = false,
+        onPolyfillContinue: (() -> Unit)? = null,
     ) {
         val versionName = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
         // BL-206：空白串与 null 同等看待 —— 否则文案会变成「读到 ""」（引号里什么都没有），
@@ -353,12 +389,41 @@ object DshWebViewCompat {
         DshLogBus.append(
             "[webview-compat] WebView versionName=${versionName ?: "(null)"} " +
                 "-> major=${major?.toString() ?: "(unparsed)"} (threshold=$MIN_WEBVIEW_MAJOR), " +
-                "url=${urlSkeleton(url)}"
+                "polyfillInjected=$polyfillInjected, url=${urlSkeleton(url)}"
         )
         if (major != null && major >= MIN_WEBVIEW_MAJOR) {
             DshLogBus.append("[webview-compat] WebView version ok ($versionName), loading in-app")
             onContinue()
             return
+        }
+        // P1：老内核（>= MIN_POLYFILL_WEBVIEW_MAJOR）但 document-start 兼容层已为本次 URL 的
+        // origin 注册成功 → 不弹"必崩"框，静默放行。只认 installDocumentStartPolyfill 的
+        // 成功结果（feature 不支持/抛异常都会返回 false，继续走下面的旧门禁）。
+        if (DshWebViewPolyfill.polyfillCovers(major, polyfillInjected)) {
+            DshLogBus.append(
+                "[webview-compat] WebView $versionName < $MIN_WEBVIEW_MAJOR but document-start " +
+                    "polyfill is active (covers ${DshWebViewPolyfill.POLYFILLED_APIS.joinToString(", ")}); " +
+                    "loading in-app without gate"
+            )
+            // 自动放行不走"用户已同意"的 onContinue：宿主用它置 compatOk（本页一次性放行）。
+            // 若把自动放行也记成用户同意，之后崩溃重建的新实例一旦注入失败就会被 compatOk
+            // 直接放行、绕过旧门禁 —— 违反"注入失败必须回退旧门禁"。所以兼容层放行单独走
+            // onPolyfillContinue（缺省仍回落 onContinue，保持旧调用方行为）。
+            (onPolyfillContinue ?: onContinue)()
+            return
+        }
+        if (major != null) {
+            if (major < DshWebViewPolyfill.MIN_POLYFILL_WEBVIEW_MAJOR) {
+                DshLogBus.append(
+                    "[webview-compat] WebView $versionName below polyfill minimum " +
+                        "${DshWebViewPolyfill.MIN_POLYFILL_WEBVIEW_MAJOR}; showing legacy gate"
+                )
+            } else {
+                DshLogBus.append(
+                    "[webview-compat] WebView $versionName in polyfill range but document-start " +
+                        "polyfill is NOT active for this URL; showing legacy gate"
+                )
+            }
         }
         // BL-206：标题按档位分开，不再让"版本过旧"的断言出现在"读不出版本"的框上。
         val titleRes = if (major == null) {
@@ -391,15 +456,24 @@ object DshWebViewCompat {
         //   而实际上点「仍要继续」进来之后什么都干不了。
         if (major != null && probeHost != null) {
             probeMissingApis(probeHost) { missing ->
-                val text = if (missing.isEmpty()) {
+                // P1：探测跑在注入了 polyfill 的探测文档里，补上的 API 会被报告为
+                // "(polyfilled)" —— 它们不是缺失；只有仍然缺失的项才写进门禁文案。
+                val polyfilled = missing.filter { probeItemIsPolyfilled(it) }
+                val stillMissing = missing.filterNot { probeItemIsPolyfilled(it) }
+                if (polyfilled.isNotEmpty()) {
+                    DshLogBus.append(
+                        "[webview-compat] probe: polyfilled by compat layer = ${polyfilled.joinToString("; ")}"
+                    )
+                }
+                val text = if (stillMissing.isEmpty()) {
                     activity.getString(R.string.dsh_webview_compat_message, MIN_WEBVIEW_MAJOR)
                 } else {
                     DshLogBus.append(
-                        "[webview-compat] probe: missing APIs = ${missing.joinToString("; ")}"
+                        "[webview-compat] probe: missing APIs = ${stillMissing.joinToString("; ")}"
                     )
                     activity.getString(
                         R.string.dsh_webview_compat_message_missing,
-                        missing.joinToString(", ")
+                        stillMissing.joinToString(", ")
                     )
                 }
                 showGateDialog(

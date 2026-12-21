@@ -124,6 +124,30 @@ class DshWebViewActivity : FCLActivity() {
     private var compatOk = false
 
     /**
+     * P1（fix/webview-polyfill）：当前这个 WebView 实例已经成功注册过 document-start
+     * polyfill 的 origin 规则（形如 `http://127.0.0.1:38501`，带实际端口）。
+     *
+     * 只属于当前 [webView] 实例：[setupWebView] 每次重装（含崩溃重建后的新实例）都会清空，
+     * 避免拿旧实例的注入结果替新实例放行。同一 origin 只注册一次，防止状态回放/重试把
+     * 同一段脚本反复叠加到同一个 WebView 上。
+     */
+    private val polyfilledOrigins = HashSet<String>()
+
+    /**
+     * P1：为 `url` 的回环 origin 确保 document-start polyfill 已注册到当前 [webView]。
+     *
+     * @return true 仅当该 origin 此刻确实注册成功（本次新注册成功，或此前已为同一实例注册过）。
+     *         URL 不是可注入的回环 http(s) origin、feature 不支持或 API 抛异常时返回 false。
+     */
+    private fun ensurePolyfillFor(url: String): Boolean {
+        val originRule = DshWebViewPolyfill.originRuleForUrl(url) ?: return false
+        if (polyfilledOrigins.contains(originRule)) return true
+        val installed = DshWebViewPolyfillInstaller.install(webView, originRule)
+        if (installed) polyfilledOrigins.add(originRule)
+        return installed
+    }
+
+    /**
      * BL-221：用户已经从门禁框里**拿走链接**（复制成功）—— 本页不再替他做"要不要加载"的决定。
      *
      * 现场：用户复制带 token 的链接是要**去外部浏览器**打开 dsh，本页对他已经没有用处。
@@ -425,6 +449,9 @@ class DshWebViewActivity : FCLActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView() {
+        // P1：每次安装 client 都对应一个（可能是崩溃重建后的新）WebView 实例 ——
+        // document-start polyfill 是按实例注册的，旧实例的注入记录不能沿用到新实例。
+        polyfilledOrigins.clear()
         val settings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -1173,6 +1200,12 @@ class DshWebViewActivity : FCLActivity() {
             ensureVisibleExit(gateShown = false)
             return
         }
+        // P1（fix/webview-polyfill）：在每次真正 loadUrl 之前，为**本次 URL 的精确回环 origin**
+        // （带实际端口）给当前 WebView 实例注册 document-start polyfill。放在 `compatOk` 直通
+        // 之前：崩溃重建后的新实例、compatOk 已置的后续加载也必须重新注入，否则新实例会在
+        // 没有兼容层的情况下被直接放行。失败（feature 不支持/API 抛异常）只返回 false，
+        // 下面 ensureSupported 会因此走旧门禁，不会误放行。
+        val polyfillInjected = ensurePolyfillFor(url)
         if (compatOk) {
             webView.loadUrl(url)
             return
@@ -1186,6 +1219,10 @@ class DshWebViewActivity : FCLActivity() {
                 compatOk = true
                 if (!webViewDead) webView.loadUrl(url)
             },
+            // P1：兼容层自动放行**不是**用户同意 —— 不置 compatOk。否则崩溃重建后的新实例
+            // 若注入失败，compatOk 会绕过旧门禁直接 loadUrl，变成"注入失败仍放行"。
+            // 不置位时每次加载都重新走 ensureSupported：注入成功 → 静默放行；失败 → 旧门禁框。
+            onPolyfillContinue = { if (!webViewDead) webView.loadUrl(url) },
             // BL-195：外跳回调必填（不再有模块内 ACTION_VIEW 兜底）；BL-187：点击时刻 fresh URL
             // + instanceId 归属校验都收在 openExternalFresh 里。
             onExternal = { openExternalFresh(url, ownerId) },
@@ -1248,6 +1285,9 @@ class DshWebViewActivity : FCLActivity() {
             // （版本达标走早退路径，不会碰它）。探测完会 loadData 一个空文档 —— 这正好
             // 在 onContinue 的 loadUrl 之前，不会覆盖真实页面。
             probeHost = if (webViewDead) null else webView,
+            // P1：本实例是否为本次 URL 的 origin 成功注册了 document-start polyfill。
+            // true 且版本在 [100,119) 时 ensureSupported 静默放行；false 时走旧门禁。
+            polyfillInjected = polyfillInjected,
         )
     }
 

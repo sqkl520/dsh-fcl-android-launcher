@@ -40,6 +40,7 @@ androidxTestRunner = "1.5.2"
 desugarJdkLibs = "2.1.5"
 room = "2.8.5"
 ksp = "2.3.12"
+androidxWebkit = "1.14.0"
 
 [libraries]
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
@@ -80,6 +81,7 @@ androidx-test-runner = { group = "androidx.test", name = "runner", version.ref =
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "androidxWebkit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
