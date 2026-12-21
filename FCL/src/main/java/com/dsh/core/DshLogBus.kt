@@ -637,6 +637,9 @@ object DshLogBus {
         "node-missing",
         "no-writable-logdir",
         "ready-timeout",
+        // ★ P0-2：start-dsh.sh 新增的两个失败原因码（必须与脚本同步，否则可被 secret 注册打掉）
+        "redactor-missing",
+        "node-pid-unavailable",
         "unexpected-exit",    // setup 的 trap 兜底
         "node-version",
         "npm-missing",

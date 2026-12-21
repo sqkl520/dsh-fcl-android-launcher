@@ -664,6 +664,72 @@ if ! : > "$LOGFILE" 2>/dev/null; then
   fi
 fi
 
+# ★ P0-2：node 的 stdout/stderr 永远不直接写 LOGFILE。
+#   原始行经内存管道交给 awk 分流器：
+#     · 含 token= 的原始行 → 脚本 stdout（宿主靠它拿 token URL；stdout 不落盘）
+#     · 所有行 → 脱敏（token=***）后追加进 LOGFILE（dsh-start-*.log 永不含明文 token）
+#   同时把原始 token URL 写进实例目录下的 0600 文件（不是共享 /tmp），供宿主认领孤儿时恢复。
+#   awk 不可用时明确失败，绝不退回到"把原始输出写进日志文件"的旧行为。
+if ! command -v awk >/dev/null 2>&1; then
+  echo "[start-dsh] FAILED reason=redactor-missing"
+  exit 1
+fi
+SCRIPT_TOKEN_URL_FILE="$INSTANCE_DIR/dsh-token-url.script"
+DSH_TOKEN_URL_FILE=""
+if ( umask 077; : > "$SCRIPT_TOKEN_URL_FILE" ) 2>/dev/null; then
+  chmod 600 "$SCRIPT_TOKEN_URL_FILE" 2>/dev/null || true
+  DSH_TOKEN_URL_FILE="$SCRIPT_TOKEN_URL_FILE"
+fi
+export DSH_REDACT_LOG="$LOGFILE"
+export DSH_TOKEN_URL_FILE
+REDACT_AWK='
+function redact(s,    low, out, i, j, c, n) {
+  low = tolower(s)
+  out = ""
+  while ((i = index(low, "token=")) > 0) {
+    out = out substr(s, 1, i + 5)
+    s = substr(s, i + 6)
+    low = substr(low, i + 6)
+    j = 1
+    n = 0
+    while (j <= length(s)) {
+      c = substr(s, j, 1)
+      if (c ~ /^[A-Za-z0-9_-]$/) { j++; n++ } else { break }
+    }
+    if (n > 0) {
+      out = out "***"
+      s = substr(s, j)
+    }
+    low = tolower(s)
+  }
+  return out s
+}
+BEGIN {
+  logfile = ENVIRON["DSH_REDACT_LOG"]
+  tokenfile = ENVIRON["DSH_TOKEN_URL_FILE"]
+}
+{
+  raw = $0
+  # 一路：只把脱敏后的行追加进 LOGFILE（dsh-start-*.log 永不含明文 token）
+  print redact(raw) >> logfile
+  fflush()
+  # 二路：含 token= 的原始行原样写到 awk 的 stdout —— 也就是脚本的 stdout（到宿主的内存管道），
+  # 不经任何磁盘文件。宿主 DshRuntime.onProcessLine 靠它拿 AUTH_URL 的 token。
+  if (index(tolower(raw), "token=") > 0) {
+    print raw
+    fflush()
+  }
+  # 三路：原始 token URL 写进实例私有 0600 文件（宿主的认领恢复源）
+  if (match(raw, /https?:\/\/[^ ]*token=[A-Za-z0-9_-]+/)) {
+    url = substr(raw, RSTART, RLENGTH)
+    if (tokenfile != "") {
+      print url >> tokenfile
+      close(tokenfile)
+    }
+  }
+}
+'
+
 # 透传"新增"输出（按字节偏移，不截断日志，否则后面就没法再 grep URL）
 OFFSET=0
 flush_new() {
@@ -682,6 +748,39 @@ flush_new() {
 # --- node pid 文件与信号处理（B10 修复第一条路径）--------------------------
 NODE_PID=""
 NODE_PID_FILE="${NODE_PID_FILE:-$INSTANCE_DIR/dsh-node.pid}"
+FEED_PID=""
+NODE_PID_PROBE="$INSTANCE_DIR/.dsh-node-pid.$$"
+NODE_EXIT_FILE="$INSTANCE_DIR/.dsh-node-exit.$$"
+
+# 等分流器把已经读到的行写完（node 退出后管道 EOF，awk 很快自行退出）。
+# 最多等 2s；仍不退出就 TERM（不 wait 会留僵尸，wait 前先 kill 保证不卡死）。
+finish_feed() {
+  [ -n "${FEED_PID:-}" ] || return 0
+  i=0
+  while kill -0 "$FEED_PID" 2>/dev/null && [ "$i" -lt 40 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if kill -0 "$FEED_PID" 2>/dev/null; then
+    kill -TERM "$FEED_PID" 2>/dev/null || true
+  fi
+  wait "$FEED_PID" 2>/dev/null || true
+  FEED_PID=""
+}
+
+# node 的退出码由管道首端写进 NODE_EXIT_FILE（$! 是 awk，不是 node，wait "$NODE_PID" 拿不到）。
+node_exit_code() {
+  i=0
+  while [ ! -s "$NODE_EXIT_FILE" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  c=$(sed -n '1p' "$NODE_EXIT_FILE" 2>/dev/null || true)
+  case "$c" in
+    ''|*[!0-9]*) echo "${1:-1}" ;;
+    *) echo "$c" ;;
+  esac
+}
 
 # 收尾：把 node 收干净（TERM → 最多 $1 秒 → KILL），并清掉 pid / 日志文件。
 # $1 省略时等 5s（正常停止）；就绪超时那条路径传 2，别让失败再多拖 5 秒。
@@ -700,8 +799,10 @@ terminate_node() {
     done
     kill -KILL "$NODE_PID" 2>/dev/null || true
   fi
+  finish_feed
   rm -f "$NODE_PID_FILE" 2>/dev/null || true
   rm -f "${LOGFILE:-}" 2>/dev/null || true
+  rm -f "${SCRIPT_TOKEN_URL_FILE:-}" "$NODE_PID_PROBE" "$NODE_EXIT_FILE" 2>/dev/null || true
 }
 
 # 被 TERM/INT 打到（Termux 里 Ctrl-C、宿主 proot-run.sh、或启动器"恰好"杀到了本 shell）时走这里。
@@ -757,13 +858,51 @@ if [ -f "$SHIM" ]; then
 fi
 
 PATCH_USED=0
+
+# 起 node：stdout/stderr 接 awk 分流器（管道），不经磁盘落原始 token。
+# ★ $! 是管道末端的 awk，不是 node。真正的 node pid 由首端包装进程在 exec node 之前写到
+#   NODE_PID_PROBE（sh -c 的 $$ 在 exec 后保持不变；proot 不伪造 getpid）。宿主终止用的
+#   NODE_PID 必须取自该文件，绝不能取 $!。管道首端在 node 退出后把退出码写进 NODE_EXIT_FILE。
+launch_node() {
+  rm -f "$NODE_PID_PROBE" "$NODE_EXIT_FILE" 2>/dev/null || true
+  if [ -n "${DSH_TOKEN_URL_FILE:-}" ]; then
+    : > "$DSH_TOKEN_URL_FILE" 2>/dev/null || true
+  fi
+  if [ "${1:-}" = "patch" ]; then
+    {
+      sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' sh "$NODE_PID_PROBE" node --expose-internals "$BIN_JS" web --patch "$LAUNCHER_PATCH" --no-open --host "$HOST" --port "$PORT" 2>&1
+      printf '%s\n' "$?" > "$NODE_EXIT_FILE"
+    } | awk "$REDACT_AWK" &
+  else
+    {
+      sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' sh "$NODE_PID_PROBE" node --expose-internals "$BIN_JS" web --no-open --host "$HOST" --port "$PORT" 2>&1
+      printf '%s\n' "$?" > "$NODE_EXIT_FILE"
+    } | awk "$REDACT_AWK" &
+  fi
+  FEED_PID=$!
+  NODE_PID=""
+  i=0
+  while [ ! -s "$NODE_PID_PROBE" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  pid=$(sed -n '1p' "$NODE_PID_PROBE" 2>/dev/null || true)
+  case "$pid" in
+    ''|*[!0-9]*) : ;;
+    *) NODE_PID="$pid" ;;
+  esac
+}
+
 if [ -f "$LAUNCHER_PATCH" ]; then
-  node --expose-internals "$BIN_JS" web --patch "$LAUNCHER_PATCH" --no-open --host "$HOST" --port "$PORT" >"$LOGFILE" 2>&1 &
-  NODE_PID=$!
   PATCH_USED=1
+  launch_node patch
 else
-  node --expose-internals "$BIN_JS" web --no-open --host "$HOST" --port "$PORT" >"$LOGFILE" 2>&1 &
-  NODE_PID=$!
+  launch_node plain
+fi
+if [ -z "$NODE_PID" ]; then
+  echo "[start-dsh] FAILED reason=node-pid-unavailable"
+  finish_feed
+  exit 1
 fi
 # ★ 这里**不做** sleep：正常启动要几十秒，为"检测 usage error"先等 2 秒是给所有用户
 #   加税。退化重试挂在下面 READY 循环里 node 提前退出的那个既有出口上（见 PATCH_USED）。
@@ -807,9 +946,10 @@ while : ; do
 
   flush_new
   if ! kill -0 "$NODE_PID" 2>/dev/null; then
+    # node 已退出：等分流器把管道里剩下的行写完并落盘（EOF 后 awk 自行退出），再读退出码。
+    finish_feed
     flush_new
-    wait "$NODE_PID" 2>/dev/null
-    code=$?
+    code=$(node_exit_code 1)
     # ★ BL-222：带 --patch 启动却在 READY 之前就退出 —— 最可能是上游删了 `--patch` 旗标
     #   （usage error 是毫秒级返回的，所以走到这里基本就是它）。退化重试一次不带 --patch，
     #   并把上一次的失败输出留在日志里（不能吞掉，否则将来真出别的问题就查不到了）。
@@ -825,8 +965,13 @@ while : ; do
       #   全脚本只有 :213 复位过它（脚本初始化，一次），截断点必须自己复位。
       OFFSET=0
       PATCH_USED=0
-      node --expose-internals "$BIN_JS" web --no-open --host "$HOST" --port "$PORT" >"$LOGFILE" 2>&1 &
-      NODE_PID=$!
+      # ★ P0-2：重试也必须走同一个分流器（launch_node 会清空旧的 token URL 文件并重新取真 pid）。
+      launch_node plain
+      if [ -z "$NODE_PID" ]; then
+        echo "[start-dsh] FAILED reason=node-pid-unavailable"
+        finish_feed
+        exit 1
+      fi
       # ★ 重试换到了**新的**子进程，pid 文件必须跟着换成新 pid（原来这里只清空，而首次写入在
       #   下面的 READY 循环**之前**、只执行一次 ⇒ 重试成功后 pid 文件恒为 0 字节，宿主按 pid
       #   精确终止失效，node 变孤儿、端口一直被占）。写法与首次启动保持一致。
@@ -845,10 +990,17 @@ while : ; do
       echo "[start-dsh] FAILED reason=node-exit code=$code"
     fi
     rm -f "$NODE_PID_FILE" "$LOGFILE" 2>/dev/null || true
+    rm -f "${SCRIPT_TOKEN_URL_FILE:-}" "$NODE_PID_PROBE" "$NODE_EXIT_FILE" 2>/dev/null || true
     exit "${code:-1}"
   fi
 
-  READY_URL="$(grep -o "$URL_RE" "$LOGFILE" 2>/dev/null | head -1 || true)"
+  # ★ P0-2：token URL 不再从 LOGFILE 里 grep（那里只有脱敏后的 token=***）。
+  #   改从分流器写的实例私有 0600 文件读原始 URL；没有就是没等到，回落到 READY port 路径。
+  READY_URL="$(sed -n '1p' "$SCRIPT_TOKEN_URL_FILE" 2>/dev/null || true)"
+  case "$READY_URL" in
+    http://*token=*|https://*token=*) : ;;
+    *) READY_URL="" ;;
+  esac
   if [ -n "$READY_URL" ]; then
     READY=1
     break
@@ -898,8 +1050,12 @@ if [ "$PORT" = "0" ] && [ -n "$READY_URL" ]; then
 fi
 echo "[start-dsh] READY port=$READY_PORT"
 if [ -n "$READY_URL" ]; then
-  # 机器可读的就绪标记：启动器不必依赖第三方日志格式
-  echo "[start-dsh] READY url=$READY_URL"
+  # 机器可读的就绪标记：启动器不必依赖第三方日志格式。
+  # ★ P0-2：stdout 上这行也要脱敏（它会被宿主 DshLogBus 再抹一遍，但脚本自己不能把明文写进任何日志）。
+  #   宿主 UrlScanner.findMarkerUrl 会拒绝 token=*** 的脱敏行（见 DshRuntime.kt），
+  #   真正的 token 由同一 stdout 上更早的原始 dsh web: 行提供。
+  READY_URL_SAFE="$(printf '%s\n' "$READY_URL" | sed 's/token=[A-Za-z0-9_-]*/token=***/g')"
+  echo "[start-dsh] READY url=$READY_URL_SAFE"
 fi
 
 # --- 前台跟随 node 输出直到退出 ------------------------------------------
@@ -907,9 +1063,10 @@ while kill -0 "$NODE_PID" 2>/dev/null; do
   flush_new
   sleep 1
 done
+finish_feed
 flush_new
-wait "$NODE_PID" 2>/dev/null
-code=$?
+code=$(node_exit_code 1)
 echo "[start-dsh] EXIT code=$code"
 rm -f "$NODE_PID_FILE" "$LOGFILE" 2>/dev/null || true
+rm -f "${SCRIPT_TOKEN_URL_FILE:-}" "$NODE_PID_PROBE" "$NODE_EXIT_FILE" 2>/dev/null || true
 exit "$code"
