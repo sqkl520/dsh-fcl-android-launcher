@@ -67,6 +67,31 @@ set -u
 PATH="/opt/node22/bin:$PATH"
 export PATH
 
+# rootfs 的 Node 自带 corepack 的 POSIX pnpm shim，但没有 /opt/node22/bin/pnpm。
+# 保留真实 npm/npx 的优先级，只让它们之后的 pnpm 查找落到 shim。shim 的
+# dirname "$0" 必须找到 ../lib/node_modules/corepack/dist/pnpm.js；不能复制或改指其它版本。
+# 缓存默认留在实例私有目录（INSTANCE_DIR/corepack；手工调试未设时用 PWD/corepack），
+# 不能回退到共享 /tmp 或依赖 rootfs 可写。
+# COREPACK_HOME 是 corepack 自身的正式覆盖入口；不设时由 dsh 自己从 app 私有 HOME 推导。
+# dsh 的插件安装器会清理 DSH_*/凭据型环境变量，但保留 PATH 和 COREPACK_*。
+# 首跑缺缓存时，corepack 仍需要网络访问 registry.npmjs.org；这不是离线 bundle。
+COREPACK_SHIMS="/opt/node22/lib/node_modules/corepack/shims"
+if [ -x "$COREPACK_SHIMS/pnpm" ] && ! command -v pnpm >/dev/null 2>&1; then
+  PATH="$PATH:$COREPACK_SHIMS"
+  export PATH
+fi
+if [ -z "${COREPACK_HOME:-}" ]; then
+  COREPACK_HOME="${INSTANCE_DIR:-$PWD}/corepack"
+fi
+export COREPACK_HOME
+# 插件安装器以无 TTY 方式调用 pnpm；即使换成 TTY 调用也不等待确认。
+COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+export COREPACK_ENABLE_DOWNLOAD_PROMPT
+# 没有 packageManager 字段的 profile 固定用内置 Known Good Release（当前 11.24.0），
+# 不让 latest 在不同日期解析到另一个大版本；需要其它版本时由 profile 自己固定。
+COREPACK_DEFAULT_TO_LATEST=0
+export COREPACK_DEFAULT_TO_LATEST
+
 INSTANCE_DIR="${INSTANCE_DIR:-$PWD}"
 DSH_PREINSTALL_DIR="${DSH_PREINSTALL_DIR:-/opt/dsh-preinstalled}"
 PORT="${PORT:-3080}"
