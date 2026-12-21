@@ -9,6 +9,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.dsh.fcl.androidlauncher.R
 import com.dsh.fcl.androidlauncher.databinding.ItemDshSettingBinding
 import com.dsh.fcl.androidlauncher.databinding.ItemDshSettingGroupBinding
+import com.dsh.fcl.androidlauncher.databinding.ItemDshSettingSwitchBinding
 import com.dsh.fcl.androidlauncher.databinding.ItemDshSettingValueBinding
 import com.tungsten.fcllibrary.component.theme.ThemeEngine
 
@@ -28,12 +29,14 @@ class DshInstanceSettingAdapter(
     private val context: Context,
     private val onValue: (Row.Value) -> Unit,
     private val onAction: (Row.Action) -> Unit,
+    private val onSwitch: (Row.Switch, Boolean) -> Unit = { _, _ -> },
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
         private const val TYPE_GROUP = 0
         private const val TYPE_VALUE = 1
         private const val TYPE_ACTION = 2
+        private const val TYPE_SWITCH = 3
 
         /**
          * ★ A7（R24）：动作按钮禁用态的压暗系数。取值照 [com.dsh.ui.shell.DshMainActivity] 的
@@ -95,7 +98,10 @@ class DshInstanceSettingAdapter(
         // ★ BL-249：编辑实例的配置文件。dsh 自带的「打开配置文件」在 Android 上必然失败
         //   （BL-248：它在 linux 分支调 xdg-open，proot 里既没有它也没有显示服务），
         //   而 `launcher.patch.yml` 是用户可见的配置入口，所以启动器自己给一个能用的。
-        EDIT_CONFIG
+        EDIT_CONFIG,
+
+        // ★ P0-1：无沙箱设备的显式风险开关（默认关，二次确认后才持久化 true）。
+        DANGER_FULL_ACCESS,
     }
 
     sealed class Row {
@@ -145,6 +151,18 @@ class DshInstanceSettingAdapter(
             val actionText: Int,
             val tag: Tag,
             val dangerous: Boolean = false,
+            val enabled: Boolean = true,
+        ) : Row()
+
+        /**
+         * 开关行（P0-1）：整行是一个 FCLSwitch。与启动器设置页的 Row.Switch 同形，
+         * 但多一个 [tag] 供页面分发；[enabled] 为 false 时压暗且不可切换。
+         */
+        data class Switch(
+            val title: Int,
+            val description: Int,
+            val checked: () -> Boolean,
+            val tag: Tag,
             val enabled: Boolean = true
         ) : Row()
     }
@@ -171,11 +189,16 @@ class DshInstanceSettingAdapter(
     class ValueHolder(val binding: ItemDshSettingValueBinding) : RecyclerView.ViewHolder(binding.root)
     class ActionHolder(val binding: ItemDshSettingBinding) : RecyclerView.ViewHolder(binding.root)
 
+    class SwitchHolder(
+        val binding: ItemDshSettingSwitchBinding,
+    ) : RecyclerView.ViewHolder(binding.root)
+
     override fun getItemCount(): Int = rows.size
 
     override fun getItemViewType(position: Int): Int = when (rows[position]) {
         is Row.Group -> TYPE_GROUP
         is Row.Value -> TYPE_VALUE
+        is Row.Switch -> TYPE_SWITCH
         else -> TYPE_ACTION
     }
 
@@ -184,6 +207,7 @@ class DshInstanceSettingAdapter(
         return when (viewType) {
             TYPE_GROUP -> GroupHolder(ItemDshSettingGroupBinding.inflate(inflater, parent, false))
             TYPE_VALUE -> ValueHolder(ItemDshSettingValueBinding.inflate(inflater, parent, false))
+            TYPE_SWITCH -> SwitchHolder(ItemDshSettingSwitchBinding.inflate(inflater, parent, false))
             else -> ActionHolder(ItemDshSettingBinding.inflate(inflater, parent, false))
         }
     }
@@ -275,6 +299,25 @@ class DshInstanceSettingAdapter(
                     )
                 )
                 b.action.setOnClickListener { onAction(row) }
+                applyRowBackground(holder.itemView, position)
+            }
+
+            is Row.Switch -> {
+                val b = (holder as SwitchHolder).binding
+                b.switchView.setText(row.title)
+                if (row.description != 0) {
+                    b.description.visibility = View.VISIBLE
+                    b.description.setText(row.description)
+                } else {
+                    b.description.visibility = View.GONE
+                }
+                // 先摘监听再写 checked，避免绑定/复用时的程序性赋值被当成用户切换。
+                b.switchView.setOnCheckedChangeListener(null)
+                b.switchView.isChecked = row.checked()
+                b.switchView.isEnabled = row.enabled
+                // 行是复用的：两个方向都显式写回，不残留上一行的灰（同 Row.Action 的口径）。
+                b.switchView.alpha = if (row.enabled) ACTION_ALPHA_ENABLED else ACTION_ALPHA_DISABLED
+                b.switchView.setOnCheckedChangeListener { _, checked -> onSwitch(row, checked) }
                 applyRowBackground(holder.itemView, position)
             }
         }

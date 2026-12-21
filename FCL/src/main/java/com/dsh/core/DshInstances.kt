@@ -1511,7 +1511,13 @@ object DshInstances {
          */
         homeDir: String? = null,
         /** 把 [DshInstance.homeDir] 清成 `null`（恢复默认的实例目录）。优先于 [homeDir]。 */
-        clearHomeDir: Boolean = false
+        clearHomeDir: Boolean = false,
+        /**
+         * P0-1 显式风险开关：传 `null` = 不改；true = 用户确认后打开无沙箱模式；false = 收回。
+         * 只负责持久化，**是否允许打开**由设置页按探测结论判（见 [canEnableDangerFullAccess]）；
+         * 运行期还会再按结论把关（见 [sandboxPermissionModeEnv]）。
+         */
+        dangerFullAccess: Boolean? = null,
     ) {
         _instances.update { list ->
             list.map {
@@ -1521,6 +1527,7 @@ object DshInstances {
                     profile = profile ?: it.profile,
                     port = port ?: it.port,
                     homeDir = if (clearHomeDir) null else (homeDir ?: it.homeDir),
+                    dangerFullAccess = dangerFullAccess ?: it.dangerFullAccess,
                     updatedAt = System.currentTimeMillis()
                 )
             }

@@ -23,6 +23,7 @@ import com.dsh.core.UrlScanner
 import com.dsh.core.resolveHomeRootfs
 import com.dsh.core.SandboxLevel
 import com.dsh.core.SandboxVerdict
+import com.dsh.core.canEnableDangerFullAccess
 import com.dsh.core.readSandboxVerdict
 import com.dsh.fcl.androidlauncher.R
 import com.dsh.fcl.androidlauncher.databinding.UiDshInstanceDetailBinding
@@ -136,7 +137,7 @@ class DshInstanceSettingPage(
         DshInstances.init()
         inst = DshInstances.byId(instanceId)
 
-        adapter = DshInstanceSettingAdapter(context, ::onValue, ::onAction)
+        adapter = DshInstanceSettingAdapter(context, ::onValue, ::onAction, ::onSwitch)
         binding.settingList.layoutManager = LinearLayoutManager(context)
 
         // FCL 的分组间距：组间 8dp；同组相邻行只留 1dp 细缝并绘制主题色分割线
@@ -477,6 +478,9 @@ class DshInstanceSettingPage(
             { homeDirText() },
             DshInstanceSettingAdapter.Tag.HOME_DIR
         ),
+        // ★ P0-1：无沙箱设备的显式风险开关（默认关）。只在探测结论为 NONE 时允许打开；
+        //   打开必须经 [confirmEnableDangerFullAccess] 二次确认后才写 true，关闭可直接关。
+        dangerFullAccessRow(),
         DshInstanceSettingAdapter.Row.Group(R.string.dsh_settings_section_maintain),
         // ★ BL-249：编辑实例配置文件。
         //
@@ -579,6 +583,87 @@ class DshInstanceSettingPage(
     private fun sandboxLevelText(): String {
         val v = sandboxVerdict ?: return context.getString(R.string.dsh_sandbox_level_unknown)
         return context.getString(sandboxLevelTitleRes(v.level))
+    }
+
+    /**
+     * P0-1：「无沙箱运行」开关行（配置段）。
+     *
+     * - 结论 NONE：可切换，描述写清「以本 App 身份、无隔离、可读写私有文件」的风险；
+     * - 其余结论（FULL / PARTIAL / UNKNOWN）：关闭状态下一律不可打开（[canEnableDangerFullAccess]）；
+     * - 若开关已是 true 而结论变了：仍允许关掉（收回权限），描述说明当前不会生效。
+     */
+    private fun dangerFullAccessRow(): DshInstanceSettingAdapter.Row.Switch {
+        val level = sandboxVerdict?.level ?: SandboxLevel.UNKNOWN
+        val on = inst?.dangerFullAccess == true
+        val descRes =
+            when {
+                level == SandboxLevel.NONE -> R.string.dsh_danger_full_access_desc
+                on -> R.string.dsh_danger_full_access_inactive
+                else -> R.string.dsh_danger_full_access_unavailable
+            }
+        return DshInstanceSettingAdapter.Row.Switch(
+            R.string.dsh_danger_full_access_title,
+            descRes,
+            { inst?.dangerFullAccess == true },
+            DshInstanceSettingAdapter.Tag.DANGER_FULL_ACCESS,
+            enabled = on || canEnableDangerFullAccess(level)
+        )
+    }
+
+    /** 开关行回调：开 → 先确认再写 true；关 → 直接写 false。 */
+    private fun onSwitch(row: DshInstanceSettingAdapter.Row.Switch, checked: Boolean) {
+        if (row.tag != DshInstanceSettingAdapter.Tag.DANGER_FULL_ACCESS) return
+        val i =
+            inst ?: run {
+                reload()
+                return
+            }
+        if (!checked) {
+            DshInstances.updateConfig(i.id, dangerFullAccess = false)
+            reload()
+            toastSaveOutcome(i.id)
+            return
+        }
+        // 现读一次缓存（不只看页面帧里的 sandboxVerdict）：期间可能刚重探过。
+        val fresh = readSandboxVerdict(i.id)
+        sandboxVerdict = fresh
+        if (!canEnableDangerFullAccess(fresh.level)) {
+            reload() // 把已经被 FCLSwitch 拨过去的 UI 拨回模型里的 false
+            toast(context.getString(R.string.dsh_danger_full_access_unavailable))
+            return
+        }
+        confirmEnableDangerFullAccess(i)
+    }
+
+    /**
+     * P0-1：打开「无沙箱运行」前的二次确认（照 [confirmDelete] 的 ALERT 级 + 正键动作 / 负键取消）。
+     * 只有确认回调里才持久化 true；取消 / 返回键取消 / 点外部都只把开关拨回 false。
+     */
+    private fun confirmEnableDangerFullAccess(i: DshInstance) {
+        val builder =
+            FCLAlertDialog
+                .Builder(host.activity)
+                .setAlertLevel(FCLAlertDialog.AlertLevel.ALERT)
+                .setTitle(context.getString(R.string.dsh_danger_full_access_title))
+                .setMessage(context.getString(R.string.dsh_danger_full_access_confirm_message))
+        builder.setPositiveButton(context.getString(R.string.dsh_danger_full_access_confirm_action)) {
+            // 确认也是异步回调：写 true 前再核一次结论，避免期间结论变了还落盘 true。
+            val fresh = readSandboxVerdict(i.id)
+            sandboxVerdict = fresh
+            if (!canEnableDangerFullAccess(fresh.level)) {
+                reload()
+                toast(context.getString(R.string.dsh_danger_full_access_unavailable))
+                return@setPositiveButton
+            }
+            DshInstances.updateConfig(i.id, dangerFullAccess = true)
+            reload()
+            toastSaveOutcome(i.id)
+        }
+        builder.setNegativeButton(context.getString(R.string.dialog_negative)) { reload() }
+        val dialog = builder.create()
+        // 返回键 / 点外部取消不会走负键 listener，这里同样把开关拨回去。
+        dialog.setOnCancelListener { reload() }
+        dialog.show()
     }
 
     /**

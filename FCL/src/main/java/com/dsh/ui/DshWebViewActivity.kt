@@ -47,6 +47,8 @@ import com.dsh.core.readSandboxVerdict
 import com.dsh.core.sandboxAckNeeded
 import com.dsh.core.webUrlOrNull
 import com.dsh.fcl.androidlauncher.R
+import com.dsh.ui.shell.DshInstanceDetailPage
+import com.dsh.ui.shell.DshMainActivity
 import com.tungsten.fcllibrary.component.FCLActivity
 import com.tungsten.fcllibrary.component.dialog.FCLAlertDialog
 import com.tungsten.fcllibrary.component.theme.ThemeEngine
@@ -757,18 +759,29 @@ class DshWebViewActivity : FCLActivity() {
             .edit()
             .putString(sandboxAckKeyPrefix + id, v.rev)
             .apply()
+        // P0-1：开关已显式打开时不再说「默认 workspace-write 会拒命令」；换成如实说明当前是无隔离运行。
+        // 仍然走同一个 rev 判据（只弹一次），只是正文随实例开关状态取。
+        val optedIn = DshInstances.byId(id)?.dangerFullAccess == true
+        val messageRes =
+            if (optedIn) R.string.dsh_sandbox_none_enabled_message else R.string.dsh_sandbox_none_message
         // 告警语义惯例：WARNING 档不存在（FCLAlertDialog.java:290-292 只有 ALERT/INFO），
         // 崩溃提示（DshWebViewCompat :598）同款 ALERT。链式调用按 ktlint chain-method-continuation
         // 的合规形态写（接收者单独一行、从 .Builder 起链）—— 本文件存量另有 25 处同违规，
         // 但都在"只查新增行"的门禁之外，新增行必须合规。
-        FCLAlertDialog
-            .Builder(this)
-            .setAlertLevel(FCLAlertDialog.AlertLevel.ALERT)
-            .setTitle(getString(R.string.dsh_sandbox_none_title))
-            .setMessage(getString(R.string.dsh_sandbox_none_message))
-            .setPositiveButton(getString(R.string.dialog_positive), null)
-            .create()
-            .show()
+        val builder =
+            FCLAlertDialog
+                .Builder(this)
+                .setAlertLevel(FCLAlertDialog.AlertLevel.ALERT)
+                .setTitle(getString(R.string.dsh_sandbox_none_title))
+                .setMessage(getString(messageRes))
+                .setPositiveButton(getString(R.string.dialog_positive), null)
+        // 「去实例设置」：落到该实例详情的配置段（风险开关所在处）。
+        // FCLAlertDialog.onClick 先调 listener 再 dismiss，所以跳转发出后对话框一定关闭；
+        // 用 intentForInstanceReorder（REORDER_TO_FRONT）保住 WebView 页面不重建。
+        builder.setNeutralButton(getString(R.string.dsh_sandbox_none_go_settings)) {
+            startActivity(DshMainActivity.intentForInstanceReorder(this, id, DshInstanceDetailPage.TAB_CONFIG))
+        }
+        builder.create().show()
         return true
     }
 
@@ -2479,4 +2492,3 @@ private val GOOGLE_KEY_RE = Regex("""\b(AIza)[A-Za-z0-9_\-]{30,}""")
 private val FIELD_KEY_RE = Regex(
     """(?i)("?[\w\-]*(?:api[_-]?key|apikey|access[_-]?token|secret)[\w\-]*"?\s*[:=]\s*"?)([A-Za-z0-9_\-.]{8,})"""
 )
-

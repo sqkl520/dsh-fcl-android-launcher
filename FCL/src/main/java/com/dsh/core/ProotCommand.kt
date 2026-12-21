@@ -217,6 +217,10 @@ object ProotCommand {
         "PATH", "HOME", "TMPDIR", "LANG", "TERM", "USER", "SHELL",
         "INSTANCE_DIR", "DSH_VERSION", "DSH_LAUNCH_TARGET", "PORT", "HOST", "PROFILE", "DSH_HOME",
         "CRED_FILE", "NODE_MAJOR", "NPM_CONFIG_CACHE", "NODE_OPTIONS", "CI", "READY_TIMEOUT",
+        // ★ P0-1：无沙箱设备的显式按实例风险开关。只有 DshRuntime.prepareLaunch 会下发它，
+        //   且值恒为 danger-full-access（判定见 sandboxPermissionModeEnv）。不加白名单会被
+        //   下面两处过滤静默丢掉（build 的 argv 与 toProcessBuilder 的进程环境）。
+        "DSH_PERMISSION_MODE",
         "PROOT_TMP_DIR", "PROOT_LOADER", "PROOT_NO_SECCOMP" -> true
         else -> key.startsWith("DEEPSEEK_")
     }

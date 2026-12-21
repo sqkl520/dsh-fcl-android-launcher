@@ -76,7 +76,17 @@ data class DshInstance(
      *
      * 外部只读，写经 [DshInstances.updateConfig]。
      */
-    var homeDir: String? = null
+    var homeDir: String? = null,
+    /**
+     * P0-1 显式风险开关（按实例，默认关）：仅当本实例沙箱探测结论为 NONE、且用户在实例设置里
+     * 二次确认后才允许为 true。为 true 时 [DshRuntime] 才会下发
+     * `DSH_PERMISSION_MODE=danger-full-access`（见 [sandboxPermissionModeEnv]）。
+     *
+     * 打开后 dsh 的 bash/文件工具以本 App 身份、无隔离运行，可读写本 App 私有文件
+     * （含 token/API Key）。默认 false；老 manifest 缺这个字段时 Gson 给基本类型默认值 false。
+     * 外部只读，写经 [DshInstances.updateConfig]（不要直接改字段）。
+     */
+    var dangerFullAccess: Boolean = false,
 ) {
     enum class State {
         /** 目录已建但 node_modules 未装 */
