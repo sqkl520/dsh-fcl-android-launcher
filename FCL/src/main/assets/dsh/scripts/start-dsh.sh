@@ -653,6 +653,34 @@ fi
 
 
 
+# ===== 清理旧的 dsh-start-<pid>.log（升级前旧脚本残留的明文 token 日志）=====
+# 只删「文件名里的 pid 已经不存在」的那些：正在运行的本实例/别的实例（含本轮要写的
+# $$ 自己的日志）pid 都还活着，kill -0 成功 ⇒ 保留。/tmp 是多实例共享的，绝不能按名字
+# 一刀切。文件名必须严格匹配 dsh-start-<纯数字>.log，其它文件不碰；目录或符号链接跳过。
+# 清理失败（权限/竞态）静默吞掉，绝不因清理失败中止启动；pid 之后被内核复用给别的
+# 活进程只会让我们「少删」（保守），不会误删活实例日志。
+prune_stale_start_logs() {
+  for _psl_dir in "$@"; do
+    [ -n "$_psl_dir" ] && [ -d "$_psl_dir" ] || continue
+    for _psl_f in "$_psl_dir"/dsh-start-*.log; do
+      [ -f "$_psl_f" ] && [ ! -L "$_psl_f" ] || continue
+      [ -n "${LOGFILE:-}" ] && [ "$_psl_f" = "$LOGFILE" ] && continue
+      _psl_base=${_psl_f##*/}
+      _psl_pid=${_psl_base#dsh-start-}
+      _psl_pid=${_psl_pid%.log}
+      case "$_psl_pid" in
+        ''|*[!0-9]*) continue ;;
+      esac
+      [ "$_psl_pid" = "$$" ] && continue
+      kill -0 "$_psl_pid" 2>/dev/null && continue
+      # 删前再确认一次 pid 仍不存在（缩小「刚判死、pid 立刻被复用」的窗口）
+      kill -0 "$_psl_pid" 2>/dev/null || rm -f "$_psl_f" 2>/dev/null || true
+    done
+  done
+  return 0
+}
+prune_stale_start_logs "${TMPDIR:-/tmp}" "$INSTANCE_DIR"
+
 LOGFILE="${TMPDIR:-/tmp}/dsh-start-$$.log"
 if ! : > "$LOGFILE" 2>/dev/null; then
   # /tmp（宿主 cacheDir）不可写时退到实例目录；都不可写就明确失败，

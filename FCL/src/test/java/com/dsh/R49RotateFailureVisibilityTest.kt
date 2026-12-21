@@ -63,8 +63,8 @@ class R49RotateFailureVisibilityTest {
             DshLogBus.resetFileWriteErrorForTest()
 
             // 造一个超限文件：全 'a'，这样按字节裁也不会切坏 UTF-8
-            // 1 MiB 是 DshLogBus.FILE_MAX_BYTES 的值（private，这里按字面量写并注明来源）
-            val big = ByteArray((1L * 1024 * 1024 + 1024).toInt()) { (97).toByte() }
+            // 直接引用生产阈值（256 KiB），比它多 1024 字节确保超限
+            val big = ByteArray((DshLogBus.FILE_MAX_BYTES + 1024).toInt()) { (97).toByte() }
             f.writeBytes(big)
 
             // 削权让它读不了。若削不掉（root / 平台不支持），如实跳过。
@@ -142,8 +142,8 @@ class R49RotateFailureVisibilityTest {
 
             // 先造超限文件（全 'a'，按字节裁也不会切坏 UTF-8），再削可写位。
             // 顺序很重要：削成只读之后就连写不进去了，文件得先写出来。
-            // 1 MiB 是 DshLogBus.FILE_MAX_BYTES 的值（private，这里按字面量写并注明来源）
-            val big = ByteArray((1L * 1024 * 1024 + 1024).toInt()) { (97).toByte() }
+            // 直接引用生产阈值（256 KiB），比它多 1024 字节确保超限
+            val big = ByteArray((DshLogBus.FILE_MAX_BYTES + 1024).toInt()) { (97).toByte() }
             f.writeBytes(big)
 
             // 削可写位。若削不掉（root / 平台不支持 / 文件系统忽略只读属性），如实跳过。
@@ -156,7 +156,7 @@ class R49RotateFailureVisibilityTest {
             // 前置：读必须还是通的 —— 否则失败会落到"读全文"出口，这条就不再测写回了。
             Assume.assumeTrue(
                 "削权后文件读不出来，失败会落在轮转的读出口而不是写回出口，本用例失去针对性",
-                f.canRead() && f.length() > 1L * 1024 * 1024
+                f.canRead() && f.length() > DshLogBus.FILE_MAX_BYTES
             )
 
             // 直接调轮转本身（不经 append）：写回失败必须是 false。

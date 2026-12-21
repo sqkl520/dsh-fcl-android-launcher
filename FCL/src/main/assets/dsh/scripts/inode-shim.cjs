@@ -74,6 +74,12 @@
  *
  * 只在检测到"fstat 与 stat 的 ino 不一致"时安装改写。真机/桌面 Linux 上两者一致时
  * 本模块什么都不做（零行为变化）。
+ *
+ * ## 调试输出
+ *
+ * 安装时那条 `[dsh-proot-inode-shim]` process warning **默认不再打印**（每次启动 node
+ * 都往 stderr 写两行，属于噪音）。需要确认 shim 是否生效时，设环境变量
+ * `DSH_PROOT_SHIM_DEBUG=1`（空串与 `0` 仍视为关闭）再启动。
  */
 
 'use strict'
@@ -155,6 +161,12 @@ function rewriteStats(stats, realPath, wantBigInt) {
     // 只读属性且不可重定义：跳过这家实现（一致性自检会兜底）
   }
   return stats
+}
+
+/** 调试开关：仅 DSH_PROOT_SHIM_DEBUG 为非空且非 "0" 时打安装警告（默认静默） */
+function shimDebugEnabled() {
+  const v = process.env.DSH_PROOT_SHIM_DEBUG
+  return typeof v === 'string' && v !== '' && v !== '0'
 }
 
 /** 从 options 判断调用方是否要 bigint（`{bigint:true}` 或字符串 `'bigint'`） */
@@ -310,15 +322,20 @@ function install() {
   // 暴露给下面的 open 包装调用
   install._patchFileHandle = patchFileHandle
 
-  try {
-    process.emitWarning(
-      '[dsh-proot-inode-shim] fd/path inode mismatch detected (proot); ' +
-        'session lock inode self-check is projected onto stable per-path values',
-      'ProotCompat'
-    )
-  } catch {}
+  // 默认静默：每次启动 node 都打一条 process warning（node 还会追加
+  // "(Use `node --trace-warnings ...` to show where the warning was created)"），
+  // 对用户是纯噪音。只有显式打开调试开关才 emit；shim 功能本身（投影 ino/dev）不受影响。
+  if (shimDebugEnabled()) {
+    try {
+      process.emitWarning(
+        '[dsh-proot-inode-shim] fd/path inode mismatch detected (proot); ' +
+          'session lock inode self-check is projected onto stable per-path values',
+        'ProotCompat'
+      )
+    } catch {}
+  }
 }
 
 if (needsShim()) install()
 
-module.exports = { needsShim, install, projectIno }
+module.exports = { needsShim, install, projectIno, shimDebugEnabled }
