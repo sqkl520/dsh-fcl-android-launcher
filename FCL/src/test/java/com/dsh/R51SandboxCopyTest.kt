@@ -65,7 +65,7 @@ class R51SandboxCopyTest {
         }
     }
 
-    /** C 包 6 键 + D 包 8 键（含组头）= 14 条全列，漏一条本测试红。 */
+    /** C 包 6 键 + D 包 8 键（含组头）+ 横幅已开启语义 1 键 = 15 条全列，漏一条本测试红。 */
     private val sandboxKeys =
         listOf(
             "dsh_sandbox_level_row",
@@ -82,6 +82,7 @@ class R51SandboxCopyTest {
             "dsh_sandbox_none_title",
             "dsh_sandbox_none_message",
             "dsh_sandbox_banner",
+            "dsh_sandbox_banner_enabled",
         )
 
     @Test

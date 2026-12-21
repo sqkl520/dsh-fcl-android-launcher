@@ -7,25 +7,37 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- 三层叠加：WebView 铺满（底）→ 进度条贴顶 → 状态面板铺满（顶）。
+    <!-- 叠放关系：WebView（底，顶部给横幅让出一行）→ 进度条贴顶 → 无沙箱横幅 → 状态面板铺满（顶）
+         → 同页日志覆盖层（最顶）。
          ★ 根由裸 FrameLayout 换成 FCLConstraintLayout：本项目的页面根一律是 ConstraintLayout
          （FCL 自己的 WebView 页 activity_web.xml、外壳 activity_main 都是），叠加关系改用
          `parent` 约束表达后不再依赖 FrameLayout 的 layout_gravity —— 原来的 layout_gravity="top"
          在 ConstraintLayout 里会被直接忽略（进度条会掉到左上角），所以第三条进度条的约束是必需的。
-         match_parent 的子 View 在 ConstraintLayout 里与在 FrameLayout 里同样是"铺满父容器"，
-         WebView 与状态面板因此不需要补四条边约束（FCL 的 activity_web.xml 同样不写）。 -->
+         ★ WebView 不再用 match_parent 铺满：改为 0dp + 四边约束（start/end→parent，
+         top→sandbox_banner 的 bottom，bottom→parent）。sandbox_banner 默认 GONE ——
+         ConstraintLayout 把 GONE 控件收成一个点，其 bottom 锚点随 top 锚点落在 parent 顶部
+         （goneBottomMargin 默认 0）⇒ 横幅不可见时 WebView 仍从 y=0 铺到屏幕底、占满全屏；
+         横幅 VISIBLE 时 WebView 从横幅下沿开始，横幅不再盖住 dsh 顶栏按钮、点击区也不重叠。
+         WebView 的 LayoutParams 仍是 ConstraintLayout.LayoutParams（0dp + 约束保存在 lp 里）：
+         onCreate 捕获的 webViewLayoutParams 在 recreateWebViewOrFail 里原样复用到新 WebView。 -->
 
     <WebView
         android:id="@+id/web_view"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/sandbox_banner" />
 
     <!-- 页面加载进度（WebChromeClient.onProgressChanged 驱动）。
          ★ style 由 ?android:attr/progressBarStyleHorizontal（平台 Holo 版）换成 FCL 用的
          Widget.AppCompat.ProgressBar.Horizontal：FCLProgressBar 上主题色走的是
          setProgressTintList/setIndeterminateTintList，而 FCL 全部进度条
          （item_download_task / item_instance / view_dsh_task_row）用的都是这个 AppCompat 横向样式，
-         换过来进度条的形态与取色才和其余页面一致。 -->
+         换过来进度条的形态与取色才和其余页面一致。
+         ★ 顶边约束到横幅下沿而不是 parent 顶：横幅 GONE 时它仍贴在 parent 顶（与 WebView 同顶），
+         横幅 VISIBLE 时它跟随 WebView 顶边、不压在横幅上。 -->
     <com.tungsten.fcllibrary.component.view.FCLProgressBar
         android:id="@+id/progress"
         style="@style/Widget.AppCompat.ProgressBar.Horizontal"
@@ -35,12 +47,14 @@
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        app:layout_constraintTop_toBottomOf="@id/sandbox_banner" />
 
-    <!-- 无沙箱横幅（render 的 Running 分支驱动显隐）。悬浮贴顶、不参与任何面板的约束链：
-         ★ 声明在 WebView 之后即 z 上层（ConstraintLayout 按声明顺序叠放），贴顶形态与进度条
-         一致；textColor 等样式不在这里写死 —— 显隐由代码驱动，点它跳设置 tab
-         （DshWebViewActivity 的 sandbox_banner 点击监听）。 -->
+    <!-- 无沙箱横幅（render 的 Running 分支驱动显隐与文案）。占自己一行、不再浮在 WebView 上：
+         top→parent 顶、start/end→parent、height=wrap_content、默认 gone。
+         ★ WebView 的 top 约束到它的 bottom（见上），所以它可见时把 WebView 向下推、
+         不可见时不占高度。声明仍在 WebView 之后（z 上层），但两者已不重叠；
+         点击只在横幅自身这一行生效，去当前运行实例的配置页（拿不到 id 才回落外壳设置 tab）。
+         textColor 等样式不在这里写死 —— 显隐/文案由代码驱动（DshWebViewActivity.render）。 -->
     <TextView
         android:id="@+id/sandbox_banner"
         android:layout_width="match_parent"

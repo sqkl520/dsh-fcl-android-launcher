@@ -414,15 +414,21 @@ class DshWebViewActivity : FCLActivity() {
         // 外壳被拉到前台；重开=同一 WebView resume，不再冷载 SPA）。仅「停止」按钮除外。
         findViewById<View>(R.id.btn_back).setOnClickListener { bringShellToFront() }
 
-        // 无沙箱横幅（render 的 Running 分支驱动显隐）：点击去外壳的设置 tab。
-        // ★ intentForTab 只切外层 tab、无内层子页 extra —— 落在设置 tab 默认页，可接受；
-        //   精确落「沙箱与隔离」子页需新增 extra（P0 不做）。文案在 render 里按需 setText。
+        // 无沙箱横幅（render 的 Running 分支驱动显隐/文案）：点击去**当前运行实例**的配置页。
+        // ★ 原先走 intentForTab(TAB_SETTINGS)：那是外壳的全局设置页，与无沙箱开关无关。
+        //   现在与 maybeWarnNoSandbox 里的确认框同款（intentForInstanceReorder + TAB_CONFIG，REORDER 非破坏性，
+        //   本页 WebView 留栈保活）—— 风险开关与隔离级别行都在该实例的配置页里。
+        //   拿不到运行实例 id（已停止/状态复位）才退回原 TAB_SETTINGS 行为。
+        // 文案在 render 里按需 setText（dangerFullAccess 开启时换成如实说明的 enabled 文案）。
         findViewById<View>(R.id.sandbox_banner).setOnClickListener {
+            val id = DshRuntime.runningInstanceId()
+            val intent = if (id != null) {
+                DshMainActivity.intentForInstanceReorder(this, id, DshInstanceDetailPage.TAB_CONFIG)
+            } else {
+                DshMainActivity.intentForTab(this, com.dsh.ui.shell.DshShellHost.TAB_SETTINGS)
+            }
             startActivity(
-                com.dsh.ui.shell.DshMainActivity.intentForTab(
-                    this,
-                    com.dsh.ui.shell.DshShellHost.TAB_SETTINGS
-                )
+                intent
             )
         }
 
@@ -1069,9 +1075,16 @@ class DshWebViewActivity : FCLActivity() {
                 val noSandbox =
                     runningId != null &&
                         readSandboxVerdict(runningId).level == SandboxLevel.NONE
+                // 语义分档（P0-1）：verdict NONE 只说明"设备无隔离"，不等于"用户已显式开启无沙箱运行"。
+                // 已开启（dangerFullAccess == true）时不能再写"无沙箱警告"的口气，改为如实说明当前状态。
+                // ★ DshInstances.byId 只读内存里的 StateFlow（实例清单在 App 启动时已载入，
+                //   外壳/详情页同理直接用），不碰磁盘 —— render 每次状态发射都会走到这里，不做 IO。
+                val sandboxOptedIn =
+                    runningId != null && DshInstances.byId(runningId)?.dangerFullAccess == true
+                val bannerTextRes = sandboxBannerTextRes(noSandbox, sandboxOptedIn)
                 findViewById<TextView>(R.id.sandbox_banner).apply {
-                    if (noSandbox) {
-                        text = getString(R.string.dsh_sandbox_banner)
+                    if (bannerTextRes != null) {
+                        text = getString(bannerTextRes)
                         visibility = View.VISIBLE
                     } else {
                         visibility = View.GONE
@@ -2231,6 +2244,28 @@ class DshWebViewActivity : FCLActivity() {
         private const val GATE_RESUME_DELAY_MS = 180L
     }
 }
+
+/**
+ * 无沙箱横幅的文案选择（纯函数，无 Android 依赖，JVM 可直接测行为）。
+ *
+ * 返回：
+ * - `null`：不是「设备无隔离」（verdict FULL/PARTIAL/UNKNOWN 或拿不到运行实例）→ 横幅 GONE；
+ * - [R.string.dsh_sandbox_banner_enabled]：verdict NONE 且该实例已显式打开无沙箱运行
+ *   （`DshInstance.dangerFullAccess == true`）→ 如实说明当前状态，不用警告口气；
+ * - [R.string.dsh_sandbox_banner]：verdict NONE 但开关未开（默认 workspace-write 会拒命令）→
+ *   提醒并指向该实例的配置页（"去开启"的出口就在那里）。
+ *
+ * ★ 为什么独立成函数：render 是 Activity 私有成员，JVM 单测碰不到 Android 运行时；
+ *   这一层把「NONE vs 已开启」「拿不到 id」的分支从 UI 代码里拆出来，可被行为单测钉住。
+ *   非 NONE 时无论开关是不是 true 都返回 null（与 `sandboxPermissionModeEnv` 的生效条件同口径：
+ *   FULL/PARTIAL 或 UNKNOWN 都不算无沙箱）。
+ */
+fun sandboxBannerTextRes(noSandbox: Boolean, dangerFullAccess: Boolean): Int? =
+    when {
+        !noSandbox -> null
+        dangerFullAccess -> R.string.dsh_sandbox_banner_enabled
+        else -> R.string.dsh_sandbox_banner
+    }
 
 /**
  * BL-115 纯函数（可单测，见 `com.dsh.W2A2Test`）：

@@ -105,7 +105,8 @@
         <string name="dsh_sandbox_reprobe_done">已清除 %1$d 個實例的探測快取，下次啟動時會重新探測</string>
         <string name="dsh_sandbox_none_title">無沙箱隔離</string>
         <string name="dsh_sandbox_none_message">本機無沙箱隔離。dsh 預設權限模式 workspace-write 在此裝置上會拒絕 bash 等命令（這不是 dsh 壞了）。如要讓命令以本 App 身分、無隔離執行，請到該實例的設定裡打開有風險的 danger-full-access 開關並確認；此後 dsh 的 bash／檔案工具可讀寫本 App 私有檔案（含 token/API Key）。只應在信任所執行內容時打開。</string>
-        <string name="dsh_sandbox_banner">無沙箱：實例內命令以本應用身分執行，點擊前往設定</string>
+        <string name="dsh_sandbox_banner">無沙箱：實例內命令以本應用身分執行 · 點此開啟實例設定</string>
+        <string name="dsh_sandbox_banner_enabled">無沙箱執行已開啟：命令以本應用身分、無隔離執行 · 點此查看</string>
         <string name="dsh_sandbox_none_go_settings">前往實例設定</string>
         <string name="dsh_sandbox_none_enabled_message">本機無沙箱隔離。此實例已打開 danger-full-access 開關：dsh 的 bash／檔案工具以本 App 身分、無隔離執行，可讀寫本 App 全部私有檔案（含 token/API Key）。只應在信任所執行內容時保持打開。可在實例設定裡關閉該開關，回到預設的 workspace-write 模式（本裝置上該模式會拒絕 bash 等命令）。</string>
         <!-- P0-1：無沙箱裝置的明確風險開關（依實例，預設關）。 -->
