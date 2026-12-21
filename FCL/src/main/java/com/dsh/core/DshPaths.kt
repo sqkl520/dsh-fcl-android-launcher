@@ -336,6 +336,22 @@ object DshPaths {
         File(instanceDir(instanceId), "dsh-token-url.txt")
 
     /**
+     * ★ P0-2：**脚本侧**的 token URL 文件（start-dsh.sh 的 awk 分流器写）。
+     *
+     * 与 [instanceTokenUrlFile]（宿主侧车，`dsh-token-url.txt`）分开：宿主用原子 tmp+rename 写
+     * 侧车，脚本用 shell 追加写本文件 —— 两个写者共用一个路径会互相覆盖。本文件只由脚本写、
+     * 宿主只读（[com.dsh.core.ProcessUtil.recoverTokenUrlsFromStartLogs]），生命周期随脚本进程：
+     * 正常停止/超时/信号退出时删除，被 SIGKILL 后残留的下一次启动/认领由脚本重写或由宿主清理。
+     * 内容 = 原始 token URL（与脚本 stdout 上那条 `dsh web:` 行同源）；权限由脚本以 umask 077
+     * 建出并 chmod 600。它落在**实例目录**（不是共享 /tmp），不参与 `dsh-start-*.log` 轮转。
+     */
+    fun instanceScriptTokenUrlFile(instanceId: String): File =
+        File(instanceDir(instanceId), SCRIPT_TOKEN_URL_FILE_NAME)
+
+    /** ★ P0-2：脚本侧 token URL 文件名 —— 与 `start-dsh.sh` 的 `SCRIPT_TOKEN_URL_FILE` 逐字一致 */
+    const val SCRIPT_TOKEN_URL_FILE_NAME = "dsh-token-url.script"
+
+    /**
      * 旧的运行期明文凭据文件（`credentials.env`）。
      *
      * ⚠️ **已废弃**：启动器不再管理 API Key（Key 归 dsh 自己管，存在实例 home 的

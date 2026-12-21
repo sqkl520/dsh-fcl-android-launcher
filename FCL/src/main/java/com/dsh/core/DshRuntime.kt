@@ -4105,6 +4105,17 @@ object UrlScanner {
     private val MARKER_URL = Regex("""(?i)READY\s+url=(\S+)""")
 
     /**
+     * ★ P0-2：已被脱敏的 token 值（`token=***`）。
+     *
+     * 脚本现在把 stdout 上的 `READY url=` 行也脱敏（只保留 `token=***`）；那不是一个可用的凭据。
+     * 若 [findMarkerUrl] 原样返回它，`onProcessLine` 会把它当候选：`tokenOf` 为 null 但仍会通过
+     * host/port 门，Starting 时把 `state.url` 写成 `?token=***`（必然 401），还会让
+     * [syntheticUrlWouldOverwriteToken] 之后的逻辑失真。所以脱敏形态直接拒收（返回 null），
+     * 让宿主回落到同一 stdout 上更早的**原始** `dsh web:` 行（[AUTH_URL]），或 `READY port=` 合成裸 URL。
+     */
+    private val REDACTED_TOKEN = Regex("""(?i)[?&]token=\*+""")
+
+    /**
      * BL-109（R15）：脚本的**兜底**就绪标记 `[start-dsh] READY port=<n>`。
      * 触发场景：端口可达但 20s 内没捕到 token URL（dsh 换过日志格式等）——脚本报端口，
      * 宿主以 cookie 路径接手（应用内 WebView 有持久 cookie，与 loadBestUrl 的无 token 分支同形态）。
@@ -4117,7 +4128,13 @@ object UrlScanner {
 
     fun findMarkerUrl(line: String): String? =
         MARKER_URL.find(line)?.groupValues?.getOrNull(1)?.trim()
-            ?.takeIf { it.isNotEmpty() && hasHttpScheme(it) }
+            ?.takeIf { it.isNotEmpty() && hasHttpScheme(it) && !isRedactedTokenUrl(it) }
+
+    /**
+     * ★ P0-2：URL 的 token 是不是脱敏占位（`token=***`）。是的话它不携带凭据，不得被采信为
+     * 带 token 的候选（[findMarkerUrl] 拒收；其它调用方也可复用同一判据）。
+     */
+    fun isRedactedTokenUrl(url: String): Boolean = REDACTED_TOKEN.containsMatchIn(url)
 
     /**
      * ★ N3（round32）：这个 URL 最终会进 `webView.loadUrl`，所以**必须**限定 scheme。
@@ -4398,7 +4415,12 @@ object ProcessUtil {
      */
     fun deleteTokenUrlFile(instanceId: String): Boolean {
         val f = DshPaths.instanceTokenUrlFile(instanceId)
-        return runCatching { !f.isFile || f.delete() }.getOrDefault(false)
+        // ★ P0-2：脚本侧的 token URL 文件（dsh-token-url.script）与本侧车成对清理。
+        //   两者缺一，死代次的明文 token 就会留在实例目录里。
+        val script = DshPaths.instanceScriptTokenUrlFile(instanceId)
+        return runCatching {
+            (!f.isFile || f.delete()) and (!script.isFile || script.delete())
+        }.getOrDefault(false)
     }
 
     /**
@@ -4460,6 +4482,25 @@ object ProcessUtil {
      *   按端口过滤是精确且廉价的隔离判据。
      */
     fun recoverTokenUrlsFromStartLogs(tmpDir: File, instanceDir: File, expectedPort: Int): List<String> {
+        val out = LinkedHashSet<String>()
+        // ★ P0-2：脚本侧 token URL 文件（实例目录，0600）是脱敏日志之后的新恢复源。
+        //   它由 start-dsh.sh 的 awk 分流器在 dsh 打印 token URL 时写入；与日志候选同一道门
+        //   （端口 + 回环）且同样有界读取。放在日志之前：它属于本实例、没有跨实例串台问题。
+        runCatching {
+            val scriptTokenFile = File(instanceDir, DshPaths.SCRIPT_TOKEN_URL_FILE_NAME)
+            if (scriptTokenFile.isFile) {
+                val text = readBoundedText(scriptTokenFile)
+                text.lineSequence().forEach { line ->
+                    UrlScanner.findAuthenticatedUrl(line)?.let { url ->
+                        if (adoptionCandidateAllowed(url, expectedPort) &&
+                            out.size < MAX_TOKEN_URL_CANDIDATES
+                        ) {
+                            out += url
+                        }
+                    }
+                }
+            }
+        }
         val files = mutableListOf<File>()
         runCatching {
             tmpDir.listFiles { f -> f.isFile && f.name.startsWith("dsh-start-") && f.name.endsWith(".log") }
@@ -4469,24 +4510,13 @@ object ProcessUtil {
             instanceDir.listFiles { f -> f.isFile && f.name.startsWith("dsh-start-") && f.name.endsWith(".log") }
                 ?.let { files += it }
         }
-        if (files.isEmpty()) return emptyList()
-        val out = LinkedHashSet<String>()
+        if (files.isEmpty()) return out.toList()
         files.sortedByDescending { it.lastModified() }
             .take(MAX_START_LOG_FILES)
             .forEach { file ->
                 if (out.size >= MAX_TOKEN_URL_CANDIDATES) return@forEach
                 runCatching {
-                    val len = file.length()
-                    val text = if (len <= MAX_START_LOG_READ_BYTES) {
-                        file.readText()
-                    } else {
-                        // 超大：只读头部（token 行在输出前段）
-                        java.io.RandomAccessFile(file, "r").use { raf ->
-                            val buf = ByteArray(MAX_START_LOG_READ_BYTES)
-                            val n = raf.read(buf)
-                            String(buf, 0, n, Charsets.UTF_8)
-                        }
-                    }
+                    val text = readBoundedText(file)
                     // 逐行扫（与 onProcessLine 同一解析器，口径一致）；端口+回环双重过滤防跨实例
                     // 串台与 rootfs 内投毒（★ F2 / R31）：`/tmp` 对 rootfs 可写，只比端口时任意主机
                     // 的候选都能进列表。这里与 `tryCandidate` 共用 [adoptionCandidateAllowed]。
@@ -4502,6 +4532,20 @@ object ProcessUtil {
                 }
             }
         return out.toList()
+    }
+
+    /** 有界读：超过 [MAX_START_LOG_READ_BYTES] 只读头部（token 行在输出前段）。 */
+    private fun readBoundedText(file: File): String {
+        val len = file.length()
+        return if (len <= MAX_START_LOG_READ_BYTES) {
+            file.readText()
+        } else {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val buf = ByteArray(MAX_START_LOG_READ_BYTES)
+                val n = raf.read(buf)
+                String(buf, 0, n, Charsets.UTF_8)
+            }
+        }
     }
 
     /** 恢复候选的上限（探活有超时代价，数量要有界） */
