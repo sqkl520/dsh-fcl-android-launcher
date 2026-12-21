@@ -147,14 +147,20 @@ class DshLogBusFlushTest {
             val f = File(dir, "instance-rotate.log")
             val sb = StringBuilder()
             var n = 0
-            while (sb.length <= 1_300_000) { sb.append("line-").append(n++).append('\n') } // > 1MB
+            while (sb.length <= 1_300_000) { sb.append("line-").append(n++).append('\n') } // > 256 KiB
             f.writeText(sb.toString())
-            assertTrue("前置：文件需超过 1MB", f.length() > 1L * 1024 * 1024)
+            assertTrue(
+                "前置：文件需超过阈值 ${DshLogBus.FILE_MAX_BYTES} 字节（实际 ${f.length()}）",
+                f.length() > DshLogBus.FILE_MAX_BYTES
+            )
             val newest = "line-${n - 1}"
 
             DshLogBus.rotateFileForTest(f)
 
-            assertTrue("轮转后应截断到 1MB 以内", f.length() <= 1L * 1024 * 1024)
+            assertTrue(
+                "轮转后应截断到 ${DshLogBus.FILE_MAX_BYTES} 字节以内（实际 ${f.length()}）",
+                f.length() <= DshLogBus.FILE_MAX_BYTES
+            )
             assertTrue("轮转后仍需有内容", f.length() > 0)
             val tail = f.readText()
             assertTrue("应保留最新的行: $newest", tail.contains(newest))
@@ -168,7 +174,7 @@ class DshLogBusFlushTest {
     // --- R31/BL-238：中文日志轮转（字符 vs 字节口径不一致）------------------
 
     /**
-     * **中文日志轮转后必须仍然 ≤ 1 MiB。**
+     * **中文日志轮转后必须仍然 ≤ 轮转阈值（[DshLogBus.FILE_MAX_BYTES]，256 KiB）。**
      *
      * ## 为什么这条必须存在
      *
@@ -176,8 +182,9 @@ class DshLogBusFlushTest {
      * - 判断用 `f.length()` —— **字节**
      * - 裁剪用 `text.takeLast(keep)` —— **UTF-16 字符**
      *
-     * 中文字符占 3 字节（UTF-8），而 `keep = FILE_MAX_BYTES / 2 = 524288` 字符。
-     * 于是"保留 524288 字符"写出去是 **1.5 MiB**，超过 1 MiB 上限。
+     * 中文字符占 3 字节（UTF-8），而旧实现里的 `keep` 是 `FILE_MAX_BYTES / 2` **字符**。
+     * 在旧阈值 1 MiB 下即 524288 字符，"保留 524288 字符"写出去是 **1.5 MiB**，超过 1 MiB 上限；
+     * 现阈值为 256 KiB（262144 字节），半值 131072 字节，同理按字节裁剪才达标。
      *
      * 更糟的是第一个分支：`if (text.length <= keep) text` ——
      * 文件若 1.4 MiB 但只有 47 万汉字（字符数 < keep），会**原样写回，一个字都不裁**。
@@ -189,7 +196,7 @@ class DshLogBusFlushTest {
      *
      * ## 后果（不只"文件大一点"）
      *
-     * 轮转后仍 > 1 MiB ⇒ 下一次 flush 又触发全量 read(1.5M)+write(1.5M)，
+     * 轮转后仍 > 阈值 ⇒ 下一次 flush 又触发全量 read(1.5M)+write(1.5M)（旧 1 MiB 阈值下的实测），
      * 而 flush 间隔是 200ms（`FLUSH_INTERVAL_MS`）⇒ 稳态每 200ms 约 3 MiB 读写。
      * 且整个读写都在 `fileIoLock` 内，**所有实例的日志共用这一把锁**。
      */
@@ -209,18 +216,18 @@ class DshLogBusFlushTest {
             }
             f.writeText(sb.toString())
             assertTrue(
-                "前置：文件需超过 1MB（实际 ${f.length()} 字节）",
-                f.length() > 1L * 1024 * 1024
+                "前置：文件需超过阈值 ${DshLogBus.FILE_MAX_BYTES}（实际 ${f.length()} 字节）",
+                f.length() > DshLogBus.FILE_MAX_BYTES
             )
             val newest = "第${n - 1}次运行时错误提示信息"
 
             DshLogBus.rotateFileForTest(f)
 
             assertTrue(
-                "轮转后必须 ≤ 1 MiB（实际 ${f.length()} 字节）。" +
+                "轮转后必须 ≤ ${DshLogBus.FILE_MAX_BYTES} 字节（实际 ${f.length()} 字节）。" +
                     "若失败：说明 rotateIfTooBig 用字符数裁剪、却用字节数判断 —— " +
-                    "中文 3 字节/字符，保留 524288 字符 = 1.5 MiB。",
-                f.length() <= 1L * 1024 * 1024
+                    "中文 3 字节/字符，按字符保留半值会远超按字节的阈值。",
+                f.length() <= DshLogBus.FILE_MAX_BYTES
             )
             assertTrue("轮转后仍需有内容", f.length() > 0)
             val tail = f.readText()

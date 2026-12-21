@@ -87,7 +87,15 @@ object DshLogBus {
 
     private const val MAX_LINES = 2000
     private const val FLUSH_INTERVAL_MS = 200L
-    private const val FILE_MAX_BYTES = 1L * 1024 * 1024
+    /**
+     * 落盘轮转阈值（[DshLogBus] 的 runtime.log 与每个实例的 instance-<id>.log 共用这一个值）。
+     *
+     * ★ 256 KiB（262144 字节）：旧值 1 MiB 在真机验收里表现为"日志没轮转"—— runtime.log
+     *   845 KB、实例日志 775 KB 都没到阈值。降到 256 KiB 后，超过即由 [rotateIfTooBig]
+     *   按字节只保留尾部一半（128 KiB）。判据、裁剪口径（丢半个首行）与失败可见性均未改动。
+     *   公开给测试直接引用，避免各处再硬编码旧阈值。
+     */
+    const val FILE_MAX_BYTES = 256L * 1024
 
     /**
      * BL-075: consecutive-failure limit per file before a failed batch is dropped instead of being
@@ -705,8 +713,8 @@ object DshLogBus {
                     // ⚠️ 这是"按行"截断，**不能**当成"文件大小有上界"：行数上限与字节数无关，
                     //    行长很大时（例如被塞进一段不含换行的长输出）截完仍可能远超 FILE_MAX_BYTES
                     //    （实测：4096 字节/行 × 5000 行 = 19.53 MiB 进，截成 MAX_LINES/2 = 1000 行
-                    //     = 3.91 MiB 出 —— 行数达标了，字节数仍是 [FILE_MAX_BYTES] 的 3.91 倍
-                    //     (4097000 / 1048576)）。
+                    //     = 3.91 MiB 出 —— 行数达标了，字节数仍是 [FILE_MAX_BYTES] 的约 15.6 倍
+                    //     (4097000 / 262144)）。
                     //    也别指望"接下去 [rotateIfTooBig] 会兜住" —— 它给的是**正常情况下**的
                     //    收敛目标，读失败时文件原样保留、继续增长（见那边的 ★ 段）。
                     //    两者口径不同是有意的：这里要的是"启动时快速把行数压回去"，那边要的是
@@ -1772,7 +1780,9 @@ object DshLogBus {
      *
      * 判据 `f.length() > [FILE_MAX_BYTES]` 只管"**要不要**轮转"，不管"**要读多少**"：
      * `f.readBytes()` 把整个文件读进一个 `ByteArray`，其后 `copyOfRange` 再复制一份尾部。
-     * 本机实测（JDK 17，`-Xmx1g`，预热后调 `rotateFileForTest`）：
+     * 本机实测（JDK 17，`-Xmx1g`，预热后调 `rotateFileForTest`；**以下数字测于旧阈值
+     * 1 MiB 时期**，那时保留半值是 524288 字节；现阈值为 256 KiB，保留半值是 131072 字节，
+     * 耗时/内存的形状仍与文件体积成正比）：
      *
      * - 文件 2 MiB / 8 MiB / 32 MiB → 轮转后都落到 524250 字节，耗时 **10 / 26 / 83 ms**
      *   （体积 4 倍 ⇒ 耗时约 3–4 倍，这才是"成正比"的实测形状；首次调用含 JIT/类加载预热，
@@ -1790,18 +1800,19 @@ object DshLogBus {
      *
      * 为什么不做"只读尾部 N 字节"：`RandomAccessFile.seek` + 定长读能给出真正的 O(1) 内存上界，
      * 但那要重写整段裁剪逻辑（含 UTF-8 边界对齐与首行丢弃），属于行为变更，须单独一轮论证。
-     * 在那之前，这条限制**必须**写在文档里，否则下一个读代码的人会照"最多 1MB"做容量推断。
+     * 在那之前，这条限制**必须**写在文档里，否则下一个读代码的人会照"最多 [FILE_MAX_BYTES]"
+     * 做容量推断。
      *
      * ## ★ R31/BL-238：判据与裁剪必须同一个口径（都是字节）
      *
      * 旧实现用 `f.length()`（**字节**）判断超限，却用 `text.takeLast(keep)`（**UTF-16 字符**）裁剪。
      * 本项目的日志主体是中文（`[runtime] 启动 dsh …`），一个汉字 UTF-8 占 3 字节：
-     * 保留 524288 **字符** 写出去是 **1.5 MiB**，仍然超过 1 MiB 上限。
+     * 在旧阈值 1 MiB 下，保留 524288 **字符** 写出去是 **1.5 MiB**，仍然超过 1 MiB 上限。
      *
      * 更糟的是旧实现的第一个分支 `if (text.length <= keep) text`：
      * 文件若 1.4 MiB 但只有 47 万汉字（字符数 < keep），会**原样写回，一个字都不裁**。
      *
-     * 后果不是"文件大一点"：轮转后仍 > 1 MiB ⇒ 下一次 flush 又触发全量 read+write，
+     * 后果不是"文件大一点"：轮转后仍 > 阈值 ⇒ 下一次 flush 又触发全量 read+write，
      * 而 flush 间隔 [FLUSH_INTERVAL_MS]、整段都在 `fileIoLock` 内，**所有实例的日志共用这一把锁**。
      *
      * 现有测试 `rotateTruncatesOversizedFileToTail` 全程用 `"line-$n"` 纯 ASCII，
@@ -1855,7 +1866,7 @@ object DshLogBus {
             //   于是它既不走"置失败"分支（那会重复计数，见那边的注释），也进不了
             //   "写成功就清"分支 ⇒ lastFileWriteError **既没被置也没被清**，
             //   [logFileWriteFailure] 那条 UI 订阅的流全程是 null，横幅不出现。
-            //   而"磁盘满"恰恰是**尾写最先失败**的场景（读 1 MiB 通常还读得出来，
+            //   而"磁盘满"恰恰是**尾写最先失败**的场景（读 256 KiB 通常还读得出来，
             //   写到只剩几十 KB 的分区才会 ENOSPC）—— 缺口正好落在"日志正在丢、
             //   最需要告诉用户"的那一刻，这也是 R49/B-2 开那条横幅流的目的。
             //   错误串与读失败逐字对齐（`log file rotate failed: <path> (<Class>: <msg>)`）：
