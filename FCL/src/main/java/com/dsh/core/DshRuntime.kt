@@ -1376,21 +1376,36 @@ object DshRuntime {
             )
         }
 
-        val argvEnv = mapOf(
-            "INSTANCE_DIR" to instancePathInRootfs,
-            "DSH_HOME" to "$instancePathInRootfs/home",
-            "PORT" to launchPort.toString(), // 0 = 让 dsh 自己挑（端口被占时见 resolveLaunchPort）
-            "HOST" to "127.0.0.1",               // 只绑回环，不暴露局域网
-            "PROFILE" to instance.profile,
-            "NPM_CONFIG_CACHE" to "${ProotCommand.GUEST_ROOT}/npm-cache",
-            // 脚本侧的就绪等待比启动器看门狗略短，保证脚本先给出 FAILED 的明确原因
-            "READY_TIMEOUT" to (STARTUP_TIMEOUT_MS / 1000 - 15).toString(),
-            "NODE_OPTIONS" to "--max-old-space-size=${nodeHeapMb(context)}",
-            // ★ fix12（C-08）：把宿主算出的启动目标下发给脚本，脚本按它选 DSH_SRC ——
-            //   彻底消除"宿主看 package.json、脚本看 lib/bin.js"的判据错位（E1 §4.2 第 3 行）。
-            //   这里只可能是 instance / preinstalled：Degraded 与 MissingEntry 已在上面拒绝启动。
-            "DSH_LAUNCH_TARGET" to targetKind
-        )
+        val baseArgvEnv =
+            mapOf(
+                "INSTANCE_DIR" to instancePathInRootfs,
+                "DSH_HOME" to "$instancePathInRootfs/home",
+                "PORT" to launchPort.toString(), // 0 = 让 dsh 自己挑（端口被占时见 resolveLaunchPort）
+                "HOST" to "127.0.0.1", // 只绑回环，不暴露局域网
+                "PROFILE" to instance.profile,
+                "NPM_CONFIG_CACHE" to "${ProotCommand.GUEST_ROOT}/npm-cache",
+                // 脚本侧的就绪等待比启动器看门狗略短，保证脚本先给出 FAILED 的明确原因
+                "READY_TIMEOUT" to (STARTUP_TIMEOUT_MS / 1000 - 15).toString(),
+                "NODE_OPTIONS" to "--max-old-space-size=${nodeHeapMb(context)}",
+                // ★ fix12（C-08）：把宿主算出的启动目标下发给脚本，脚本按它选 DSH_SRC ——
+                //   彻底消除"宿主看 package.json、脚本看 lib/bin.js"的判据错位（E1 §4.2 第 3 行）。
+                //   这里只可能是 instance / preinstalled：Degraded 与 MissingEntry 已在上面拒绝启动。
+                "DSH_LAUNCH_TARGET" to targetKind
+            )
+        // ★ P0-1：无沙箱设备（verdict=none）上，只有用户在实例设置里二次确认过开关才下发
+        //   DSH_PERMISSION_MODE=danger-full-access；开关默认 false / 结论非 NONE 时**一个都不加**，
+        //   dsh 保持默认 workspace-write。判定是纯函数 sandboxPermissionModeEnv（JVM 单测钉边界）。
+        //   这里现读一次探测缓存：启动前用户可能刚重探过，不用 start() 入参里的旧快照。
+        val permissionEnv =
+            sandboxPermissionModeEnv(instance.dangerFullAccess, readSandboxVerdict(instance.id).level)
+        if (permissionEnv.isNotEmpty()) {
+            DshLogBus.appendFor(
+                instance.id,
+                "[runtime] explicit opt-in: ${DSH_PERMISSION_MODE_KEY}=${DSH_PERMISSION_MODE_DANGER_FULL_ACCESS} " +
+                    "(sandbox verdict=none; commands run unconfined as this app)"
+            )
+        }
+        val argvEnv = baseArgvEnv + permissionEnv
         // 这里只放"启动参数"，不放任何凭据：Key 与模型都由 dsh 自己的设置决定。
         val secretEnv = HashMap<String, String>()
         if (noSeccomp) {

@@ -109,8 +109,17 @@
         <string name="dsh_sandbox_reprobe_desc">Deletes the machine-generated probe cache. Results disappear until the instance starts again: the banner clears and the detail page shows \"Not available yet\" in the meantime — that is expected, not a recovery</string>
         <string name="dsh_sandbox_reprobe_done">Probe cache cleared for %1$d instance(s). It will run again at next start</string>
         <string name="dsh_sandbox_none_title">No sandbox</string>
-        <string name="dsh_sandbox_none_message">Isolation is unavailable on this device: processes inside the instance can read the private files of this app. Avoid running untrusted code in it. You can re-check under Sandbox and isolation in launcher settings</string>
+        <string name="dsh_sandbox_none_message">This device has no sandbox isolation. dsh defaults to workspace-write, which refuses bash and other commands here, so a failed command does not mean dsh is broken. To let commands run unconfined as this app, open this instance settings and turn on the risky danger-full-access switch after confirming. It can then read and write all private files of this app, including tokens and API keys. Only do this when you trust what you run.</string>
         <string name="dsh_sandbox_banner">No sandbox: commands run as this app. Tap for settings</string>
+        <string name="dsh_sandbox_none_go_settings">Open instance settings</string>
+        <string name="dsh_sandbox_none_enabled_message">This device has no sandbox isolation. The danger-full-access switch is on for this instance, so dsh bash and file tools run as this app with no isolation and can read and write all private files of this app, including tokens and API keys. Only keep it on if you trust what you run. You can turn the switch off in the instance settings to return to the default workspace-write mode; on this device that mode refuses bash and other commands.</string>
+        <!-- P0-1：无沙箱设备的显式风险开关（按实例，默认关）。英文措辞避开撇号。 -->
+        <string name="dsh_danger_full_access_title">Run without sandbox (danger-full-access)</string>
+        <string name="dsh_danger_full_access_desc">This device has no sandbox isolation. When on, dsh bash and file tools run as this app with no isolation and can read and write this app private files, including tokens and API keys. Only turn it on if you trust everything you run. Takes effect after restarting the instance</string>
+        <string name="dsh_danger_full_access_unavailable">Only available when the sandbox probe reports no isolation. dsh keeps its default workspace-write mode</string>
+        <string name="dsh_danger_full_access_inactive">The latest sandbox probe no longer reports no isolation, so this switch has no effect. You can turn it off</string>
+        <string name="dsh_danger_full_access_confirm_message">This device has no sandbox isolation. After you turn this on, dsh bash and file tools run as this app with no isolation: they can read and write this app private files, including tokens and API keys. Only turn it on if you trust the code and prompts you run. Restart the instance to apply</string>
+        <string name="dsh_danger_full_access_confirm_action">Run without sandbox</string>
         <!-- 详情页是在实例已消失（在别处被删）时也可能被打开的页面，需要一句兜底文案 -->
         <string name="dsh_instance_detail_empty">This instance no longer exists</string>
         <string name="dsh_instances_empty">No instances yet.\nTap "Versions" on the left to install a dsh version.</string>
