@@ -22,6 +22,71 @@
 > **以最新一段为准**；不要再据此估算升级耗时。
 
 ---
+
+## 0.1.6-SNAPSHOT-fix23
+
+> **旧 WebView 的手机能直接用内置界面了；没有沙箱的手机，命令可以按你的同意跑起来。**
+> 另外，启动日志不再写访问凭据，配置文件也能在应用里直接改。
+
+### Fixed
+
+- **内置界面在旧 WebView 上不再白屏。** 系统 WebView 低于 119 的手机（不少华为、荣耀机型自带的内核停在 114 一带）此前只看到「WebView 过旧」的门禁框，硬闯进去也是白屏、发不出消息。
+
+  现在会在页面脚本执行前补上 dsh 前端缺的 8 个接口（`Promise.withResolvers`、`Promise.try`、`AbortSignal.any`、`AbortSignal.timeout`、`Object.groupBy`、`Map.groupBy`、`URL.parse`、`URL.canParse`）。WebView 100~118 且注入成功时直接放行；低于 100 或注入失败仍走旧门禁框。真机（Android 10、WebView 114.0.5.302）实测工作区正常加载、模型能回复。
+
+- **会话发不出消息的问题修了。** 此前不管新会话还是旧会话，第一条消息就报 `session "…" is already owned by an active write handle`。proot 下 dsh 的会话写锁拿到的 fd 与路径 inode 对不上，重试 3 次就放弃。启动时预载 `inode-shim.cjs`，让两处取值一致；真机实测模型能正常回复。
+
+  代价是：真正的「会话被另一个进程占用」也会被判为正常，异常检测等于关掉了。根因还没定（已排除 proot 伪造 inode 的说法），见 [#14](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/14)。
+
+- **无沙箱横幅不再盖住 dsh 的顶栏。** 那条提示以前浮在 WebView 上面，把「更多操作」等按钮遮住、点不到。现在横幅单独占一行，WebView 从它下面开始布局。点横幅会打开正在运行的那个实例的配置页；开关打开后文案改为「无沙箱运行已开启…」。
+
+- **插件安装器能找到 pnpm 了。** rootfs 里没有全局 `pnpm`，插件页安装会报找不到命令。启动脚本把内置 corepack 的 shims 加进 PATH，缓存放在实例私有目录。真机在会话里执行 `pnpm --version` 返回 `11.24.0`；从插件市场真正装一个插件的全链路还没验过，见 [#15](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/15)。
+
+- **日志不会再涨到几百 KB 还不轮转。** 阈值从 1 MiB 降到 256 KiB，超过后保留尾部约 128 KiB。升级前真机上 runtime.log 已到 845 KB、实例日志 775 KB；修完后实测分别是 170923 B 和 163053 B。
+
+- **每次启动都刷的 inode 警告不再出现。** 现在只有显式设了 `DSH_PROOT_SHIM_DEBUG`（非空、非 0）才打印。真机新启动日志里 `ProotCompat` 出现 0 次。
+
+- **一批「失败被静默吞掉」的地方改成了看得见。** 删除实例的事务中止时会把实例放回清单并撤销待删登记；停止时发信号失败、原子写的备份失败、日志轮转写回失败、`probe.sh` 缺失都不再静默；日志轮转失败会在日志页显示横幅。
+
+- **浅色卡片上的字看得清了。** 主题自动文字色按 WCAG 对比度交叉点判断，默认主色 #7797CF 上白字对比度 2.95:1 的问题修了。
+
+- **删除实例不再留下残留。** 删除等待预算与停止链共用同一个 13 秒常量，此前等 8 秒就删目录会留下删不干净的残留。
+
+### Added
+
+- **没有沙箱的手机上，命令可以按你的同意跑起来。** 这类设备（内核不支持 Landlock / bubblewrap / 用户命名空间）上 dsh 默认的 `workspace-write` 没有可用的沙箱后端，模型一跑 bash 就报错。每个实例的「配置」里多了一行「无沙箱运行（danger-full-access）」开关：默认关闭；打开前弹确认框，写清命令会以本 App 身份、无隔离运行，可读写本 App 私有文件（含 token 与 API Key）；只对沙箱探测结论为「无」的实例可打开。打开后启动该实例会下发 `DSH_PERMISSION_MODE=danger-full-access`。
+
+  开关按实例保存。真机实测：打开并重启实例后进程环境里带上了这个变量，WebView 里让模型跑 bash 能返回输出。验收中有一次重启 App 后开关变回关闭，原因未查明，见 [#13](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/13)。
+
+- **应用里能直接改配置文件了。** dsh 自带的「打开配置文件」在 Android 上必然失败（没有 `xdg-open`）。实例配置页的「维护」段新增「编辑配置文件」，可改 `launcher.patch.yml`、`home/.credentials.yaml`、`home/profiles/web/cordis.patch.yml`。运行中会提示先停止；凭据类文件不留 `.bak`（那是第二份明文 Key）；把 `launcher.patch.yml` 清空会二次确认。
+
+- **能看到实例的沙箱隔离级别。** 实例详情页多了一行「沙箱隔离」（完整 / 部分 / 无 / 暂无数据），「无」时说明无隔离的风险。设置页多了「沙箱与隔离 → 重新探测沙箱」，清掉探测缓存后下次启动重探（只删缓存，不代表沙箱恢复了）。
+
+### Changed
+
+- **WebView 兼容性提示的文案改了。** 兼容层注入成功时不再弹门禁；失败时明确说出缺哪些接口。
+
+### Security
+
+- **启动日志不再写访问凭据。** 此前 dsh 打印的带 token 访问链接会原样写进 `/tmp/dsh-start-<pid>.log`，整个运行期都在。现在写进日志的每一行都先把 `token=` 的值换成 `***`；原始链接只走内存管道交给启动器，另存到实例目录下的 0600 私有文件（`dsh-token-url.script`），供应用被杀后认领实例时恢复。真机实测新日志为 0 字节；旧脚本留下的明文日志会在下次启动时按 pid 清理（只删 pid 已不在的）。
+
+- **子资源只能来自同源或预期端口的回环地址。** 此前前端渲染远程图片时，同 host 不同端口的请求会带上会话 cookie（cookie 不按端口隔离）。现在其他端口一律拒绝。
+
+- **外跳与剪贴板收紧。** 带 token 的链接外跳走收窄的 intent（`CATEGORY_BROWSABLE`），复制到剪贴板时标记为敏感内容；WebView 的 cookie 库排除在系统备份与换机迁移之外。
+
+- **脱敏补全。** 日志脱敏补上带点的 `sk-proj-…`、`AIza…` 以及 JSON 里的 `apiKey` / `api_key` / `access_token` / `secret` 字段；`portOf` 只认 URL 权威段里的端口，`?u=http://x:3080` 这类 query 里的端口不再被当成请求端口。
+
+### Upgrade notes
+
+- **直接覆盖安装**（fix22 → fix23 无需卸载）。
+- **脚本已更新（13 → 27）**：升级后首次启动会走一次准备页重新解压 `scripts`（约 93 KB，秒级，不动 rootfs 与会话）。
+- **无沙箱设备想跑 bash 要自己打开开关**：实例 → 配置 → 「无沙箱运行（danger-full-access）」，确认后**重启该实例**才生效。
+- **升级后首次启动会清掉旧脚本留下的启动日志**：`/tmp/dsh-start-<pid>.log` 里 pid 已不在的那些会被删除，仍在运行的实例留下的不碰。
+
+本版未处理的问题见 Issues：[#13 无沙箱开关在一次重启后显示为关闭](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/13)、[#14 会话锁 inode 投影让写锁冲突检测失效](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/14)、[#15 pnpm 插件安装全链路未在真机验证](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/15)。
+
+---
+
 ## 0.1.6-SNAPSHOT-fix22
 
 > **你添加的模型提供方不会再消失了。** 此前应用重启一次，自己配的模型服务就被抹掉。

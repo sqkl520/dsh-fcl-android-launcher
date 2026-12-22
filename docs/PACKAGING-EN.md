@@ -70,12 +70,15 @@ can be verified directly with `sha256sum -c`.
 > Early packaging once put APKs there; it was later unified into `output/`.
 
 After the second hardening round (2026-09-22), `version` and `scripts/version` in assets were raised to **2**
-(a change in a sub-item version triggers incremental re-extraction). **The scripts have been iterated many times since, and `scripts/version` is currently 13**;
+(a change in a sub-item version triggers incremental re-extraction). **The scripts have been iterated many times since, and `scripts/version` is currently 27**;
 the rootfs `version` has changed to a version-string form (`debian-…-slim1`, see `ROOTFS-EN.md`) and is no longer an integer.
 
 > **fix22 (code 128)** added `scripts/launcher-assets.mjs` and bumped `scripts/version` from 11 to 12 —
 > so upgrading from fix21 or earlier **will** trigger one `scripts` re-extraction (about 45 KB, seconds, rootfs untouched).
-> The `scripts` directory now contains: `probe.sh` / `setup-node-dsh.sh` / `start-dsh.sh` / `launcher-assets.mjs` / `version`.
+> The `scripts` directory now contains: `probe.sh` / `setup-node-dsh.sh` / `start-dsh.sh` / `launcher-assets.mjs` / `inode-shim.cjs` / `version`.
+>
+> **fix23 (code 156)** added `scripts/inode-shim.cjs` (session-lock inode projection, preloaded via `NODE_OPTIONS=--require`) and raised `scripts/version` from 13 to 27:
+> the token-redacting split in `start-dsh.sh`, the pnpm corepack PATH, log cleanup and the sandbox probe cache are all in this release. Upgrading from fix22 triggers one `scripts` re-extraction (about 93 KB, seconds, rootfs untouched).
 
 ## The `--patch` overlay (the launcher's own configuration layer)
 

@@ -7,10 +7,10 @@
 **Run [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) on an unrooted Android phone.**
 A dsh launcher built on top of [Fold Craft Launcher](https://github.com/FCL-Team/FoldCraftLauncher).
 
-![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-fix22-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-fix23-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Android%20arm64-blue?style=flat-square)
 ![No Root](https://img.shields.io/badge/root-not%20required-success?style=flat-square)
-![Tests](https://img.shields.io/badge/unit%20tests-1251-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/unit%20tests-1352-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square)
 
 **No root** · **No PC** · **No cost** — install one APK and dsh runs on your phone.
@@ -26,10 +26,10 @@ A dsh launcher built on top of [Fold Craft Launcher](https://github.com/FCL-Team
 > If you find it useful, a star means a lot ⭐
 >
 > **The [Releases page](https://github.com/sqkl520/dsh-fcl-android-launcher/releases) is the source of truth for versions.**
-> **The latest publicly released build is `0.1.6-SNAPSHOT-fix22`.**
+> **The latest publicly released build is `0.1.6-SNAPSHOT-fix23`.**
 > This README does not maintain a version number on its own — historically it mentioned stale values
 > like `fix4`/`fix6`, and **whenever it disagrees with the Releases page, the Releases page wins**.
-> After installing, check the version suffix on the About screen (e.g. `-fix22`) to confirm you
+> After installing, check the version suffix on the About screen (e.g. `-fix23`) to confirm you
 > installed the right package.
 
 ---
@@ -93,12 +93,12 @@ The UI follows FCL's visual style and GUI framework (`fcllibrary` + `ThemeEngine
 
 | Layer | What it uses |
 |---|---|
-| App | Kotlin (68 source files) + Java (410 from the FCL base), Android SDK 34 |
+| App | Kotlin (51 files under `com/dsh/` plus the FCL base) + Java (410 from the FCL base), Android SDK 34 |
 | Linux environment | **proot** (`libproot.so` + `libproot-loader.so`), no root required |
 | Distribution | **Debian 12 bookworm arm64** (about 148 MB after slimming, with Node 22) |
 | Runtime | **Node.js 22** + npm, used to install dsh and its dependencies |
 | UI | Android **WebView** loading `http://127.0.0.1:<port>/` |
-| Tests | Home-grown MiniRunner (1251 unit tests) + runtime script self-check (40 checks) |
+| Tests | Home-grown MiniRunner (1352 unit tests, 1 skipped by platform) + runtime script self-check (55 checks) |
 
 For technology choices see [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT-EN.md);
 for the rootless mechanism, see "W^X bypass" below.
@@ -121,18 +121,18 @@ allows executing), so **there is no need to drop targetSdk to 28**. See
 
 ## 📌 Current status
 
-> Last updated: 2026-11-27 (fix22). The single source of truth for version numbers is `dshVersion` /
+> Last updated: 2026-12-22 (fix23). The single source of truth for version numbers is `dshVersion` /
 > `dshVersionCode` in `gradle.properties`.
 
-**Quality baseline**: build BUILD SUCCESSFUL · unit tests **1250/1251** (1 skipped by platform) ·
-script self-check 40/40
+**Quality baseline**: build BUILD SUCCESSFUL · unit tests **1352 passed / 0 failed / 1 skipped by platform** ·
+script self-check 55/55
 (full suite runs every round; every key fix is pinned by assertions)
 
-**Done**: 22 fix rounds, all released; currently public build is `0.1.6-SNAPSHOT-fix22` (code 132).
+**Done**: 23 fix rounds, all released; currently public build is `0.1.6-SNAPSHOT-fix23` (code 156).
 **Next**: `1.0.0` — can reliably start / download / manage dsh, pending promotion from 0.1.6.
 
 <details>
-<summary><b>Round-by-round history (fix01 ~ fix22, click to expand)</b></summary>
+<summary><b>Round-by-round history (fix01 ~ fix23, click to expand)</b></summary>
 
 | Area | Status |
 |---|---|
@@ -157,7 +157,8 @@ script self-check 40/40
 | Fix round **fix19** (R31+R32: URL trust gate, page re-creation, **scripts 11→13**: front-end asset cache plugin + `--patch` auto-retry) | ✅ Released (code 129) |
 | Fix round **fix20** (R33–R44: stricter log redaction, atomic pid/overlay/delete transactions, orphan cleanup no longer fails silently) | ✅ Released (code 130) |
 | Fix round **fix21** (R45: gate dialog body no longer clipped at large font sizes, and it scrolls) | ✅ Released (code 131) |
-| Fix round **fix22** (R45: `launcher.patch.yml` is no longer overwritten wholesale, so your configured providers survive) | ✅ Released (code 132, current) |
+| Fix round **fix22** (R45: `launcher.patch.yml` is no longer overwritten wholesale, so your configured providers survive) | ✅ Released (code 132) |
+| Fix round **fix23** (in-app UI works on older WebViews via a built-in compatibility layer; sandbox-less devices can explicitly opt in to `danger-full-access`; the banner no longer covers the UI; the token is no longer written to disk; logs rotate at 256 KiB; pnpm, in-app config editing, security hardening) | ✅ Released (code 156, current) |
 
 </details>
 
@@ -204,7 +205,7 @@ to join in; Issues and PRs are both accepted.
 - **Build and test**: `.\gradlew.bat --no-daemon :FCL:testFordebugUnitTest` (Windows, unit tests);
   `sh run-compile.sh` → `sh run-tests.sh` (arm64 Linux / phone sandbox, compile check + unit tests). Environment wiring in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT-EN.md).
 - **Issues and PRs**: when reporting a bug please include the **version suffix shown on the About screen**
-  (e.g. `0.1.6-SNAPSHOT-fix22`), device model, Android version and reproduction steps. If you want to change
+  (e.g. `0.1.6-SNAPSHOT-fix23`), device model, Android version and reproduction steps. If you want to change
   code, open an Issue first so your work is not wasted.
 
 [![Contributors](https://contrib.rocks/image?repo=sqkl520/dsh-fcl-android-launcher)](https://github.com/sqkl520/dsh-fcl-android-launcher/graphs/contributors)

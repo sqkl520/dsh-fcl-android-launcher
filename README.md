@@ -7,10 +7,10 @@
 **在未 root 的安卓手机上运行 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）**
 基于 [Fold Craft Launcher](https://github.com/FCL-Team/FoldCraftLauncher) 改造的 dsh 启动器
 
-![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-fix22-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.1.6--SNAPSHOT-fix23-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Android%20arm64-blue?style=flat-square)
 ![No Root](https://img.shields.io/badge/root-not%20required-success?style=flat-square)
-![Tests](https://img.shields.io/badge/unit%20tests-1251-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/unit%20tests-1352-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square)
 
 **不需要 root** · **不需要电脑** · **不花一分钱** —— 装个 APK 就能在手机上跑 dsh
@@ -26,9 +26,9 @@
 > 如果喜欢这个项目就 Star 一下喵 ⭐
 >
 > **当前版本以 [Releases 页](https://github.com/sqkl520/dsh-fcl-android-launcher/releases) 为准**：
-> **公开发布的最新包是 `0.1.6-SNAPSHOT-fix22`**。本 README 不单独维护版本号 ——
+> **公开发布的最新包是 `0.1.6-SNAPSHOT-fix23`**。本 README 不单独维护版本号 ——
 > 历史上这里写过 `fix4`/`fix6` 等旧值，与 Releases 页对不上时**一律以 Releases 页为准**。
-> 装完请到**关于页核对版本号后缀**（如 `-fix22`）确认装对了包。
+> 装完请到**关于页核对版本号后缀**（如 `-fix23`）确认装对了包。
 
 ---
 
@@ -91,12 +91,12 @@ Android App (本仓库)
 
 | 层 | 用了什么 |
 |---|---|
-| App | Kotlin（68 个源文件）+ Java（410 个，FCL 底座），Android SDK 34 |
+| App | Kotlin（`com/dsh/` 51 个文件 + FCL 底座）+ Java（410 个，FCL 底座），Android SDK 34 |
 | Linux 环境 | **proot**（`libproot.so` + `libproot-loader.so`），无需 root |
 | 发行版 | **Debian 12 bookworm arm64**（瘦身后约 148 MB，内置 Node 22） |
 | 运行时 | **Node.js 22** + npm，用来装 dsh 及其依赖 |
 | 界面 | Android **WebView** 加载 `http://127.0.0.1:<port>/` |
-| 测试 | 自制 MiniRunner（1251 条单测）+ 运行时脚本自检（40 条） |
+| 测试 | 自制 MiniRunner（1352 条单测，1 条按平台跳过）+ 运行时脚本自检（55 条） |
 
 技术选型细节见 [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md)，
 无 root 的原理见下方折叠块「W^X 绕过」。
@@ -117,16 +117,16 @@ Android 10+ 对 `targetSdk ≥ 29` 的 App 启用 **W^X**：禁止 `execve` 应�
 
 ## 📌 当前进度
 
-> 最后更新：2026-11-27（fix22）。版本号唯一真源：`gradle.properties` 的 `dshVersion` / `dshVersionCode`。
+> 最后更新：2026-12-22（fix23）。版本号唯一真源：`gradle.properties` 的 `dshVersion` / `dshVersionCode`。
 
-**质量基线**：编译 BUILD SUCCESSFUL · 单元测试 **1250/1251**（1 条按平台跳过）· 脚本自检 40/40
+**质量基线**：编译 BUILD SUCCESSFUL · 单元测试 **1352 条通过 / 0 失败 / 1 条按平台跳过** · 脚本自检 55/55
 （每轮修复都跑全量；关键修复均钉成断言）
 
-**已完成**：从能跑通到可用，22 个修复轮次全部发布；当前公开发布 `0.1.6-SNAPSHOT-fix22`（code 132）。
+**已完成**：从能跑通到可用，23 个修复轮次全部发布；当前公开发布 `0.1.6-SNAPSHOT-fix23`（code 156）。
 **下一步**：`1.0.0` —— 能正常启动 / 下载 / 管理 dsh，待 0.1.6 转正。
 
 <details>
-<summary><b>逐轮修复记录（fix01 ~ fix22，点开看）</b></summary>
+<summary><b>逐轮修复记录（fix01 ~ fix23，点开看）</b></summary>
 
 | 模块 | 状态 |
 |---|---|
@@ -147,7 +147,8 @@ Android 10+ 对 `targetSdk ≥ 29` 的 App 启用 **W^X**：禁止 `execve` 应�
 | 修复轮次 **fix19**（R31+R32：URL 采信门、页面回收重建、**脚本 11→13**：新增前端资源缓存插件 + `--patch` 自动重试） | ✅ 已发布（code 129） |
 | 修复轮次 **fix20**（R33~R44：日志脱敏加严、pid/overlay/删除事务原子化） | ✅ 已发布（code 130） |
 | 修复轮次 **fix21**（R45：门禁框正文在高字号下不再被裁掉，且能滚动） | ✅ 已发布（code 131） |
-| 修复轮次 **fix22**（R45：`launcher.patch.yml` 不再整份覆盖，保留你配的 provider） | ✅ 已发布（code 132，当前最新） |
+| 修复轮次 **fix22**（R45：`launcher.patch.yml` 不再整份覆盖，保留你配的 provider） | ✅ 已发布（code 132） |
+| 修复轮次 **fix23**（旧 WebView 可用（内置兼容层）；无沙箱设备可显式开启 `danger-full-access`；横幅不再遮挡；token 不落盘；日志轮转 256 KiB；pnpm / 配置文件编辑 / 安全加固） | ✅ 已发布（code 156，当前最新） |
 
 </details>
 
@@ -188,7 +189,7 @@ Android 10+ 对 `targetSdk ≥ 29` 的 App 启用 **W^X**：禁止 `execve` 应�
 - **贡献指南**：[`CONTRIBUTING.md`](CONTRIBUTING.md) —— 怎么报问题、怎么提 PR、代码风格与测试要求。
 - **构建与测试**：`.\gradlew.bat --no-daemon :FCL:testFordebugUnitTest`（Windows，单测）；
   `sh run-compile.sh` → `sh run-tests.sh`（arm64 Linux / 手机沙箱，编译校验 + 单测）。环境接线见 [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md)。
-- **Issues 与 PR**：报 bug 请带上**关于页显示的版本号后缀**（如 `0.1.6-SNAPSHOT-fix22`）、机型、Android 版本、复现步骤；
+- **Issues 与 PR**：报 bug 请带上**关于页显示的版本号后缀**（如 `0.1.6-SNAPSHOT-fix23`）、机型、Android 版本、复现步骤；
   想改代码请先开个 Issue 说一声，避免白写。
 
 [![Contributors](https://contrib.rocks/image?repo=sqkl520/dsh-fcl-android-launcher)](https://github.com/sqkl520/dsh-fcl-android-launcher/graphs/contributors)

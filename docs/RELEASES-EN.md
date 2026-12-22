@@ -28,6 +28,129 @@
 
 ---
 
+## 0.1.6-SNAPSHOT-fix23
+
+> **Phones with an older WebView can use the in-app UI again, and phones without a sandbox can run
+> commands once you allow it.** Startup logs no longer contain access credentials, and config files
+> can be edited inside the app.
+
+### Fixed
+
+- **The in-app UI no longer opens to a blank page on older WebViews.** Phones whose system WebView is
+  older than 119 (many Huawei and Honor devices ship with a 114-era engine) only showed the "WebView
+  is too old" gate; forcing past it gave a blank page and messages could not be sent.
+
+  The app now fills in the eight APIs the dsh front end needs (`Promise.withResolvers`, `Promise.try`,
+  `AbortSignal.any`, `AbortSignal.timeout`, `Object.groupBy`, `Map.groupBy`, `URL.parse`,
+  `URL.canParse`) before page scripts run. WebView 100–118 with the layer injected is let through;
+  below 100, or if injection fails, the old gate still applies. On a real device (Android 10,
+  WebView 114.0.5.302) the workspace loads and the model replies. 119+ needs no layer and was not
+  part of this test.
+
+- **Sessions can send messages again.** Every session, new or old, failed on the first message with
+  `session "…" is already owned by an active write handle`. Under proot the inode dsh's session lock
+  saw through the fd and through the path did not match, and it gave up after three retries. A
+  preloaded `inode-shim.cjs` makes the two agree; on device the model replies normally.
+
+  The trade-off: a genuine "session owned by another process" is now also treated as fine, so that
+  check is effectively off. The root cause is still undetermined (proot faking inodes has been ruled
+  out) — see [#14](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/14).
+
+- **The no-sandbox banner no longer covers dsh's top bar.** It used to float over the WebView and hide
+  buttons such as "More actions". It now takes its own row above the WebView. Tapping it opens the
+  running instance's config page; once the switch is on its text reads "Running without a sandbox…".
+
+- **The plugin installer can find pnpm.** The rootfs has no global `pnpm`, so installing from the
+  plugin page failed with command-not-found. The startup script adds corepack's bundled shims to
+  PATH and keeps the cache in the instance's private directory. On device `pnpm --version` returned
+  `11.24.0`; installing an actual plugin from the marketplace has not been exercised yet — see
+  [#15](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/15).
+
+- **Logs no longer grow to hundreds of KB without rotating.** The threshold went from 1 MiB to
+  256 KiB, keeping the last ~128 KiB. Before the fix runtime.log had reached 845 KB and the instance
+  log 775 KB; afterwards they measured 170923 B and 163053 B.
+
+- **The inode warning printed on every start is gone.** It is printed only when
+  `DSH_PROOT_SHIM_DEBUG` is explicitly set (non-empty, not 0). On device the new startup log has 0
+  occurrences of `ProotCompat`.
+
+- **A batch of silently swallowed failures is now visible.** An aborted delete transaction puts the
+  instance back and rolls back the pending-delete record; signal-send failures on stop, backup
+  failures in atomic writes, log rotation write-back failures and a missing `probe.sh` are no longer
+  silent; a failed log rotation shows a banner on the logs page.
+
+- **Text on light cards is readable again.** The automatic text colour now uses the WCAG contrast
+  crossing point, fixing white text on the default primary #7797CF at 2.95:1.
+
+- **Deleting an instance no longer leaves residue.** The delete wait budget shares one 13-second
+  constant with the stop chain; previously deleting after 8 seconds left a 300 MB residue behind.
+
+### Added
+
+- **On phones without a sandbox, commands can run once you allow it.** Such devices (no Landlock, no
+  bubblewrap, no user namespaces) have no usable sandbox backend for dsh's default `workspace-write`,
+  so every bash call failed. Each instance's config page now has a "No sandbox run
+  (danger-full-access)" switch: off by default; turning it on shows a confirmation explaining that
+  commands will run as this app with no isolation and can read and write the app's private files
+  (including the token and API keys); it can only be turned on when the sandbox probe verdict is
+  "none". Once on, starting that instance passes `DSH_PERMISSION_MODE=danger-full-access`.
+
+  The switch is stored per instance. On device: after enabling it and restarting the instance the
+  process environment contained the variable, and the model ran bash in the WebView and returned
+  output. In one app restart during acceptance the switch went back to off; the cause is unknown —
+  see [#13](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/13).
+
+- **Config files can be edited inside the app.** dsh's own "Open config file" always fails on Android
+  (no `xdg-open`). The instance config page's "Maintenance" section has a new "Edit config file"
+  entry for `launcher.patch.yml`, `home/.credentials.yaml` and `home/profiles/web/cordis.patch.yml`.
+  Editing while running asks you to stop first; credential files get no `.bak` (a second plaintext
+  key); clearing `launcher.patch.yml` asks for confirmation.
+
+- **The sandbox isolation level is visible.** The instance detail page has a "Sandbox isolation" row
+  (full / partial / none / no data), and "none" explains the risk. Settings has "Sandbox and
+  isolation → Re-probe sandbox": it clears the probe cache so the next start re-probes (clearing the
+  cache does not restore a sandbox).
+
+### Changed
+
+- **WebView compatibility dialog text.** No gate when the compatibility layer was injected; on
+  failure it names the missing APIs.
+
+### Security
+
+- **Access credentials are no longer written to startup logs.** dsh's token URL used to be written
+  verbatim to `/tmp/dsh-start-<pid>.log` for the whole run. Every line written to the log now has the
+  `token=` value replaced with `***`; the raw line only goes through the in-memory pipe to the
+  launcher and is stored in a private 0600 file in the instance directory (`dsh-token-url.script`)
+  for adopting the instance after the app is killed. On device the new log was 0 bytes; plaintext logs
+  left by the old script are pruned at the next start by pid (only dead pids).
+
+- **Subresources may come only from the same origin or loopback on the expected port.** A remote
+  image rendered by the front end could send the session cookie to another port on the same host
+  (cookies are not port-scoped); other ports are now refused.
+
+- **Narrower external intents and clipboard.** Token-bearing links open through a narrowed intent
+  (`CATEGORY_BROWSABLE`) and are marked sensitive when copied; the WebView cookie store is excluded
+  from cloud backup and device transfer.
+
+- **More redaction.** Dotted `sk-proj-…`, `AIza…`, and JSON fields `apiKey` / `api_key` /
+  `access_token` / `secret` are now redacted; `portOf` reads only the URL authority's port, so a
+  port in the query such as `?u=http://x:3080` no longer counts as the request port.
+
+### Upgrade notes
+
+- **Over-the-top install works** (fix22 → fix23 needs no uninstall).
+- **Scripts updated (13 → 27)**: the first start after upgrading goes through the preparation page and
+  re-extracts `scripts` (about 93 KB, seconds, rootfs and sessions untouched).
+- **To run bash on a sandbox-less device, turn the switch on yourself**: Instances → Config → "No
+  sandbox run (danger-full-access)", confirm, then **restart that instance**.
+- **The first start after upgrading removes startup logs left by the old script**: dead-pid
+  `/tmp/dsh-start-<pid>.log` files are deleted; logs of instances still running are left alone.
+
+Still open in this build: [#13 no-sandbox switch showed off after one restart](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/13), [#14 session-lock inode projection disables write-lock conflict detection](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/14), [#15 pnpm plugin install not exercised on device](https://github.com/sqkl520/dsh-fcl-android-launcher/issues/15).
+
+---
+
 ## 0.1.6-SNAPSHOT-fix22
 > **The model provider you add no longer disappears.** Previously one restart wiped the provider you
 > configured, with no warning at all.

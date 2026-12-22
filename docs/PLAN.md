@@ -222,7 +222,7 @@
 
 ### 4.4 脚本
 
-早期 PoC 脚本目录（当时与 `FCL/src/main/assets/dsh/scripts/` 同源，脚本版本号 2；现脚本版本已到 13）：
+早期 PoC 脚本目录（当时与 `FCL/src/main/assets/dsh/scripts/` 同源，脚本版本号 2；现脚本版本已到 27）：
 - `setup-node-dsh.sh` — rootfs 内备 Node（校验 ^22.19||>=24）+ 装指定版 dsh 到实例目录；
   打印 `STAGE=...` 供界面显示进度；共享 npm 缓存；装完硬校验
 - `start-dsh.sh` — rootfs 内起 `dsh web`；**主动探测就绪**并打印 `READY url=/port=`，

@@ -9,7 +9,7 @@
 > This project is **based on [Fold Craft Launcher](https://github.com/FCL-Team/FoldCraftLauncher) (GPL-3.0)**
 > and is likewise released under **GPL-3.0**.
 >
-> **Current version: `0.1.6-SNAPSHOT`** (repo code 133; latest published build fix22 = code 132; for the latest build see the top of
+> **Current version: `0.1.6-SNAPSHOT`** (repo code 156; latest published build fix23 = code 156; for the latest build see the top of
 > [`RELEASES.md`](RELEASES.md)) — it will not be labelled `1.0.0` until dsh can be started, downloaded and
 > managed reliably.
 
@@ -44,16 +44,16 @@
 
 ## Current status
 
-- **Code**: `com/dsh/` **44 files** (`core` 22 + `ui` 22) + the FCL base
+- **Code**: `com/dsh/` **51 files** (`core` 27 + `ui` 24) + the FCL base
   - `com/tungsten/fcllibrary/` 44 (UI framework, keeps the FCL look)
   - `com/tungsten/fclcore/` 373 (`fakefx` / `util` / `task` / `event`)
   - `com/tungsten/fcl/` 4 (`FCLApp` / `SplashActivity` / `RuntimeUtils` etc.)
   - `com/tungsten/fclauncher/utils/` 2, `com/mio/util/` 5, `ZipFileSystem/` 12 (+ 2 resource files)
-- **Resources**: `FCL/src/main/res` 105 files · assets hold only `dsh/` (3 POSIX sh scripts + 1 front-end
-  caching plugin `launcher-assets.mjs` + `version` markers at each level; `rootfs.tar.xz` is not in Git) ·
+- **Resources**: `FCL/src/main/res` 107 files · assets hold only `dsh/` (3 POSIX sh scripts + 1 front-end
+  caching plugin `launcher-assets.mjs` + 1 inode projection shim `inode-shim.cjs` + `version` markers at each level; `rootfs.tar.xz` is not in Git) ·
   3 jniLibs (`libproot.so` / `libproot-loader.so` / `libbusybox.so`)
 - **Gradle modules**: `:FCL` + `:ZipFileSystem`
-- **Verification**: build (Kotlin+Java+resources+Manifest) **BUILD SUCCESSFUL**; unit tests **1299 passed / 0 failed / 1 skipped**;
+- **Verification**: build (Kotlin+Java+resources+Manifest) **BUILD SUCCESSFUL**; unit tests **1352 passed / 0 failed / 1 skipped**;
   script self-check **55/55**; CI style gates green
 - **Entry points**: `SplashActivity` → first-run prerequisite page (`DshSetupActivity`, when the base is not
   ready) → **`DshMainActivity`** (three-page shell: Instances / Versions / Settings; no MC runtime gate,
@@ -74,8 +74,8 @@ The rootfs was slimmed on 2026-10-06: `rootfs.tar.xz` **314 MB → 142 MB (−52
 
 | Location | Description |
 |---|---|
-| `FCL/src/main/java/com/dsh/` | **The dsh launcher itself** (`core` 22 + `ui` 22), 44 files |
+| `FCL/src/main/java/com/dsh/` | **The dsh launcher itself** (`core` 27 + `ui` 24), 51 files |
 | `FCL/src/main/java/com/tungsten/` | The FCL base (`fcllibrary` UI framework + `fclcore` utilities) |
-| `FCL/src/main/assets/dsh/` | Runtime base: `scripts/` (3 POSIX sh + `launcher-assets.mjs`) + `rootfs/` (tar.xz not in Git) |
+| `FCL/src/main/assets/dsh/` | Runtime base: `scripts/` (3 POSIX sh + `launcher-assets.mjs` + `inode-shim.cjs`) + `rootfs/` (tar.xz not in Git) |
 | `FCL/src/test/java/com/dsh/` | JVM unit tests |
 | `docs/` | This directory |

@@ -69,12 +69,15 @@ cd <仓库根>
 > 早期打包曾把 APK 放那里，后来统一改到 `output/`。
 
 第二轮加固（2026-09-22）后，assets 里的 `version` 与 `scripts/version` 已提到 **2**
-（子项版本变化会触发增量重解压）。**之后脚本又迭代多次，当前 `scripts/version` = 23**；
+（子项版本变化会触发增量重解压）。**之后脚本又迭代多次，当前 `scripts/version` = 27**；
 rootfs 的 `version` 已改为版本串形式（`debian-…-slim1`，见 `ROOTFS.md`），不再是整数。
 
 > **fix22（code 128）** 新增了 `scripts/launcher-assets.mjs`，`scripts/version` 11 → 12 ——
 > 所以从 fix21 及更早的包升级上来，**会**触发一次 `scripts` 重解压（约 45 KB，秒级，不动 rootfs）。
-> `scripts` 目录现在是：`probe.sh` / `setup-node-dsh.sh` / `start-dsh.sh` / `launcher-assets.mjs` / `version`。
+> `scripts` 目录现在是：`probe.sh` / `setup-node-dsh.sh` / `start-dsh.sh` / `launcher-assets.mjs` / `inode-shim.cjs` / `version`。
+>
+> **fix23（code 156）** 新增 `scripts/inode-shim.cjs`（会话锁 inode 投影，经 `NODE_OPTIONS=--require` 预载），`scripts/version` 13 → 27：
+> `start-dsh.sh` 的 token 脱敏分流、pnpm corepack PATH、日志清理、沙箱探测缓存等都在这一版。从 fix22 升级会触发一次 `scripts` 重解压（约 93 KB，秒级，不动 rootfs）。
 
 ## `--patch` overlay（启动器自己那一层配置）
 

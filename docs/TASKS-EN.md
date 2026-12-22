@@ -13,15 +13,16 @@
 > `RELEASES.md` (per version, user-facing). This document keeps only the part that is "still not done / still not verified",
 > plus each round's **mandatory verification checklist** (T6).
 
-## Version progress (as of 2026-12-11)
+## Version progress (as of 2026-12-22)
 
 | Item | Value |
 |---|---|
 | Public version | `0.1.6-SNAPSHOT` (`dshVersion` in `gradle.properties`) |
-| Version code / fix label | `dshVersionCode=133` · `dshFixLabel=fix22` (workspace label keeps the last released round; sandbox P0 and the retro-review fixes are on main but **not yet packaged**) |
-| Latest published build | `0.1.6-SNAPSHOT-fix22` (code 132, newest on the Releases page). ⚠️ Older docs claimed "fix23–fix26 were published" — **not true**: after renumbering those tags were deleted; fix19–22 are the re-releases of the former fix23–26. There has never been a fix23+ tag on Releases |
-| Quality baseline | unit tests **1299 passed / 0 failed / 1 skipped** (`tools/run-tests.sh`); script self-check **55/55**; CI style gates green |
-| On-device end to end | 0.1.6 (batch A) lit up; since then per-version on-device feedback has driven the fixes (fix1~fix22) |
+| Version code / fix label | `dshVersionCode=156` · `dshFixLabel=fix23` (current release) |
+| Latest published build | `0.1.6-SNAPSHOT-fix23` (code 156, newest on the Releases page). ⚠️ Older docs claimed "fix23–fix26 were published" — that was the pre-renumbering numbering: those tags were deleted and fix19–22 are the re-releases of the former fix23–26. This fix23 is the 2026-12-22 release, unrelated to the old numbering |
+| Quality baseline | unit tests **1352 passed / 0 failed / 1 skipped** (`tools/run-tests.sh`); script self-check **55/55**; CI style gates green |
+| On-device end to end | 0.1.6 (batch A) lit up; since then per-version on-device feedback has driven the fixes (fix1~fix23) |
+| 2026-12-21/22 fix23 release | Explicit opt-in to `danger-full-access` on sandbox-less devices; the token is no longer written to the startup log; a WebView compatibility layer (100–118 when injected); pnpm via corepack; the banner no longer covers the UI; 256 KiB log rotation; old startup logs pruned; sandbox isolation level UI |
 
 > The single source of truth for the version number is `gradle.properties`; the "current version" in `RELEASES.md` / `README.md` must match it.
 
@@ -93,7 +94,7 @@
 
 ## P2 · Runtime and stability
 
-### T6. On-device end-to-end acceptance (critical) — **0.1.6 lit up; latest published fix22 (repo already at code 133, unpackaged)**
+### T6. On-device end-to-end acceptance (critical) — **0.1.6 lit up; latest published fix23 (code 156)**
 
 > **Added 2026-10-30: verification tools**
 > - **Whatever can run on a PC, don't push onto a real device**: `sh tools/host-dsh-check.sh` actually runs dsh on Windows,
@@ -102,7 +103,7 @@
 >   gate dialog wording, screenshot evidence. With no device connected it returns code 2 (an environment problem, not a failure).
 > - The **testable/untestable** boundary of both is described in `docs/DEV-PLAN.md §3.8` (internal document).
 
-> **Current verification build**: `0.1.6-SNAPSHOT-fix26` (`v0.1.6-SNAPSHOT-fix26`, code 132).
+> **Current release**: `0.1.6-SNAPSHOT-fix23` (`v0.1.6-SNAPSHOT-fix23`, code 156).
 > Historical control builds: `fix22`~`fix1` and the unsuffixed `v0.1.6-SNAPSHOT` (code 106, the control baseline) are mostly on the Releases page
 > (fix5 is the exception: verified locally only, never uploaded) — generally do not install them; use them to reinstall and confirm "is this problem something a fix introduced" when a divergence appears.
 > Historical control: the 0.1.2 (old rootfs, `8abaa3ea…`) and 0.1.3-and-later (slimmed rootfs,
@@ -279,3 +280,25 @@ sha256 (new version): `216cd9ef915a3512b9fedadfed7d5be6119422d120005c86b54d9e3b8
   in the instance directory should be cleaned up automatically (the app log has a line `已清理遗留凭据文件…` — "leftover credential files cleaned up")
 - **When picking a workspace, pick `workspace`, not `home`** — `home` holds the API Key
   (`.credentials.yaml`), and dsh's file interface allows reading files outside the workspace (the reminder added in fix20)
+---
+
+## fix23 on-device acceptance record (2026-12-22, Android 10 / arm64; the device ran the code-155 verification build)
+
+> Pre-release acceptance for fix23: the verification build (code 155) differs from the final code 156 only in the version number.
+> Per-item evidence is in the fix23 section of `RELEASES.md`; screenshots and UI dumps stay in local `scratch/` (not in Git).
+
+| Item | Result | Evidence |
+|---|---|---|
+| WebView compatibility layer (114) | ✅ Pass | No gate; log `[webview-compat] document-start polyfill installed`; workspace loads and the model replies |
+| No-sandbox switch (danger-full-access) | ✅ Pass | The switch shows a confirmation; after enabling and restarting the instance, the libproot line in `ps -A -o ARGS` carries `DSH_PERMISSION_MODE=danger-full-access`; the switch is still on after force-stop; the model runs bash in the WebView and returns output |
+| Banner does not cover the UI + tap target | ✅ Pass | WebView top bar at y≈146 (was 41), "More actions" is clickable; tapping the banner opens the Config tab |
+| Two banner texts | ✅ Pass | A reminder while off; "Running without a sandbox…" once on and restarted |
+| Token not written to disk | ✅ Pass | `/tmp/dsh-start-<pid>.log` is 0 bytes; the old `dsh-start-5653.log` is gone from `/tmp` |
+| 256 KiB log rotation | ✅ Pass | After start runtime.log 170923 B, instance log 163053 B (about 845 KB / 775 KB before) |
+| ProotCompat warning silent | ✅ Pass | `grep -c ProotCompat` on the new startup log = 0; the 4 remaining lines in old logs are rotated history |
+| Session-lock inode shim | ✅ Pass | The model replies normally (previously the first message failed with already owned) |
+| pnpm corepack | ✅ Pass | `pnpm --version` in a session → 11.24.0 (full plugin install not exercised) |
+
+**Open observation**: in one app restart during acceptance the config page's `dangerFullAccess` went back to false (manifest `updatedAt` became the restart time); the cause is unknown. Re-enabling it on the config page and force-stopping kept it on. It is stated in the fix23 notes and tracked as issue #13.
+
+**Quality baseline**: `tools/run-tests.sh --ci` → TOTAL=1352 FAILED=0 SKIPPED=1, script self-check 55/55, exit 0.

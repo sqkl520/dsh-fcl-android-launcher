@@ -13,20 +13,20 @@
 > `RELEASES.md`（逐版、面向用户）。本文只保留"至今仍未完成/仍未验证"的部分，
 > 以及每轮的**必验清单**（T6）。
 
-## 版本进度（截至 2026-12-11）
+## 版本进度（截至 2026-12-22）
 
 | 项 | 值 |
 |---|---|
 | 对外版本 | `0.1.6-SNAPSHOT`（`gradle.properties` 的 `dshVersion`） |
-| 版本号 / fix 标签 | `dshVersionCode=133` · `dshFixLabel=fix22`（工作区标签沿用最后一个发布轮次；沙箱 P0 与锐评修复的代码已进 main，**尚未出包**） |
-| 当前最新发布 | `0.1.6-SNAPSHOT-fix22`（code 132，Releases 页最新）。⚠️ 历史上文档写过「fix23~fix26 已发布」——**不实**：重编号后那些 tag 已删，fix19~22 就是原 fix23~26 的重新发布，Releases 页从来没有 fix23+ |
-| 质量基线 | 单测 **1299 通过 / 0 失败 / 1 跳过**（`tools/run-tests.sh` 实测）；脚本自检 **55/55**；CI style 双绿 |
-| 真机端到端 | 0.1.6（批 A）已点亮；此后逐版真机反馈驱动修复（fix1~fix22） |
+| 版本号 / fix 标签 | `dshVersionCode=156` · `dshFixLabel=fix23`（当前发布版本） |
+| 当前最新发布 | `0.1.6-SNAPSHOT-fix23`（code 156，Releases 页最新）。⚠️ 历史上文档写过「fix23~fix26 已发布」——那是重编号前旧编号时代的说法，重编号后那些 tag 已删，fix19~22 就是原 fix23~26 的重新发布；本版 fix23 是 2026-12-22 的发布，与旧编号无关 |
+| 质量基线 | 单测 **1352 通过 / 0 失败 / 1 跳过**（`tools/run-tests.sh` 实测）；脚本自检 **55/55**；CI style 双绿 |
+| 真机端到端 | 0.1.6（批 A）已点亮；此后逐版真机反馈驱动修复（fix1~fix23） |
 | 2026-12-10/11 合并线 | PR #11 沙箱接线 P0（探测 + 四级隔离级别 UI）→ PR #12 存量锐评修复（M1 端口走私 + M2 签名四查假绿 + M3 重建密钥 + M4 `--ci` 失效 + 门禁/文档小修） |
+| 2026-12-21/22 fix23 发布 | 无沙箱设备可显式开启 `danger-full-access`；token 不再写进启动日志；WebView 兼容层（100~118 可注入）；pnpm corepack；横幅不遮挡；日志 256 KiB 轮转；旧启动日志清理；沙箱隔离级别 UI |
 
 > 版本号唯一真源是 `gradle.properties`；`RELEASES.md` / `README.md` 的"当前版本"必须与它一致。
-> 注意区分「仓库代码的 versionCode」（真源，现 133）与「公开发布包的 code」（fix22 包 = 132，
-> 出下一个包时再抬）。
+> 注意区分「仓库代码的 versionCode」（真源，现 156）与「公开发布包的 code」（fix23 包 = 156）。
 
 ## 已完成（保留索引，便于回溯）
 
@@ -98,7 +98,7 @@
 
 ## P2 · 运行时与稳定性
 
-### T6. 真机端到端验收（关键）—— **0.1.6 已点亮；当前最新发布 fix22（仓库已推进到 code 133，未出包）**
+### T6. 真机端到端验收（关键）—— **0.1.6 已点亮；当前最新发布 fix23（code 156）**
 
 > **2026-10-30 新增：验证工具**
 > - **能上电脑的别推给真机**：`sh tools/host-dsh-check.sh` 在 Windows 上真跑 dsh，
@@ -107,7 +107,7 @@
 >   门禁框文案、截图留证。没接设备时退回码 2（环境问题，不是失败）。
 > - 两条的**能测/不能测**边界见 `docs/DEV-PLAN.md §3.8`（内部文档）。
 
-> **当前最新发布**：`0.1.6-SNAPSHOT-fix22`（`v0.1.6-SNAPSHOT-fix22`，code 132）。
+> **当前最新发布**：`0.1.6-SNAPSHOT-fix23`（`v0.1.6-SNAPSHOT-fix23`，code 156）。
 > 历史对照包：`fix21`~`fix01` 与无后缀 `v0.1.6-SNAPSHOT`（code 106，对照基准）大多在 Releases 页
 > （fix5 例外：仅本机验证、未上传）——一般不要装，出分歧时用来回装确认"问题是不是修出来的"。
 > 历史对照：0.1.2（旧 rootfs，`8abaa3ea…`）与 0.1.3 起（瘦身 rootfs，
@@ -355,3 +355,25 @@ WebView 版本过旧 只影响**启动器内嵌的那个 WebView**；同一台�
 **驱动脚本**：`tools/gate-b.sh`。重跑：`sh tools/gate-b.sh run 20`。
 脚本里记了五个踩过的坑（MSYS 路径改写、坐标算法、awk 的 UTF-8 问题、
 `am start` 起不来、fork 太贵），避免下次重踩。
+
+---
+
+## fix23 真机验收记录（2026-12-22，Android 10 / arm64；设备上装的是 code 155 验收包）
+
+> 发布前验收：验收包 code 155 与最终 code 156 只差版本号。截图与 UI dump 留在本机 `scratch/`（不入 Git）。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| WebView 兼容层（114） | ✅ 通过 | 不再弹门禁；日志 `[webview-compat] document-start polyfill installed`；工作区加载、模型回复正常 |
+| 无沙箱开关（danger-full-access） | ✅ 通过 | 开关弹确认框；开启并重启实例后 `ps -A -o ARGS` 的 libproot 行含 `DSH_PERMISSION_MODE=danger-full-access`；force-stop 后仍为开启；WebView 里模型跑 bash 返回输出 |
+| 横幅不遮挡 + 点击跳转 | ✅ 通过 | WebView 顶栏 y≈146（原 41），「更多操作」可点；点横幅落到「实例配置」Tab |
+| 横幅两档文案 | ✅ 通过 | 关闭时是提醒；开启并重启后为「无沙箱运行已开启…」 |
+| token 不落盘 | ✅ 通过 | `/tmp/dsh-start-<pid>.log` 为 0 字节；旧脚本留下的 `dsh-start-5653.log` 已不在 `/tmp` |
+| 日志轮转 256 KiB | ✅ 通过 | 启动后 runtime.log 170923 B、实例日志 163053 B（升级前约 845 KB / 775 KB） |
+| ProotCompat 警告静默 | ✅ 通过 | 新启动日志 `grep -c ProotCompat` = 0；旧日志里剩的 4 条是轮转保留的历史行 |
+| 会话锁 inode shim | ✅ 通过 | 模型正常回复（此前首条消息就报 already owned） |
+| pnpm corepack | ✅ 通过 | 会话里 `pnpm --version` → 11.24.0（插件安装全链路未验） |
+
+**遗留观察**：验收中一次 App 重启后，配置页的 `dangerFullAccess` 从 true 变回 false（manifest `updatedAt` 变为重启时刻），原因未查明；随后在配置页重新打开并 force-stop 复验，开关保持开启。已如实写进 fix23 说明并开了 issue #13。
+
+**质量基线**：`tools/run-tests.sh --ci` → TOTAL=1352 FAILED=0 SKIPPED=1，脚本自检 55/55，exit 0。

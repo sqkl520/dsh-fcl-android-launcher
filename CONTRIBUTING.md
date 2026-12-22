@@ -35,7 +35,7 @@ DeepSeek Harness（dsh）安卓启动器，基于 [Fold Craft Launcher](https://
 
 - **应用内**（最省事）：实例详情页的「日志」看该实例，设置页的全局日志看整体；长按可复制。
 - **落盘文件**（不走 logcat —— 本项目的 dsh 日志没有写给 `android.util.Log`，logcat 里抓不到）：
-  - 全局：`<filesDir>/dsh/logs/runtime.log`（1 MB 截断轮转）
+  - 全局：`<filesDir>/dsh/logs/runtime.log`（256 KiB 截断轮转，超阈值保留尾部约一半）
   - 实例：`<filesDir>/dsh/logs/instance-<id>.log`
   - 取法（**只有调试通道能用 `run-as`**，正式包不行）：
     ```sh

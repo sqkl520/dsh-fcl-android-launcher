@@ -41,7 +41,7 @@ When opening a new Issue, please use the template and include these six things w
   page shows everything; long-press to copy.
 - **Files on disk** (not via logcat — this project's dsh logs are not written to `android.util.Log`, so logcat
   will not show them):
-  - Global: `<filesDir>/dsh/logs/runtime.log` (truncating rotation at 1 MB)
+  - Global: `<filesDir>/dsh/logs/runtime.log` (truncating rotation at 256 KiB, keeping the last ~half when over the threshold)
   - Instance: `<filesDir>/dsh/logs/instance-<id>.log`
   - How to fetch (**`run-as` only works on the debug channel**, not on release builds):
     ```sh
