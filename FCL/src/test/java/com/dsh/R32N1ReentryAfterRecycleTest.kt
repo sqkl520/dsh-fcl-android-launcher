@@ -47,10 +47,14 @@ class R32N1ReentryAfterRecycleTest {
         private val events = mutableListOf<String>()
 
         private fun allocate(cls: Class<*>): Any {
-            val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe")
+            // 走反射而不是 `as sun.misc.Unsafe`：新版 JDK 的 javac/kotlinc 不再把
+            // sun.misc 暴露在编译期 classpath 上（本文件曾是全量单测唯一编不过的一处）。
+            // 运行期（JDK 17 测试 JVM）这个类仍在，allocateInstance 不需要构造函数。
+            val unsafeClass = Class.forName("sun.misc.Unsafe")
+            val unsafe = unsafeClass.getDeclaredField("theUnsafe")
                 .apply { isAccessible = true }
-                .get(null) as sun.misc.Unsafe
-            return unsafe.allocateInstance(cls)
+                .get(null)
+            return unsafeClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, cls)
         }
 
         /**
